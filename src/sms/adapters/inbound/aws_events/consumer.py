@@ -60,7 +60,10 @@ class SqsConsumerConfig:
     # being retried. Kept short: the commit lands in milliseconds.
     lookup_retry_visibility_seconds: int = 2
     # Receives allowed for that race before we give up and record the report as unmatched.
-    # Must stay below the queue's maxReceiveCount so the race never reaches the DLQ.
+    # Must stay below the queue's maxReceiveCount so the race never reaches the DLQ: that value
+    # is 10, in deploy/events.yaml, and raising this one past it turns the ordinary
+    # DLR/dispatch race into a poison pill. Nothing enforces the relation — the two live in
+    # different languages — so changing either one means reading the other.
     max_lookup_receives: int = 5
 
 
