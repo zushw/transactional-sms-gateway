@@ -1,4 +1,4 @@
-.PHONY: setup run test test-unit lint format typecheck audit migrate seed smoke-twilio smoke-twilio-live smoke-aws smoke-aws-dry
+.PHONY: setup run test test-unit lint lint-infra format typecheck audit migrate seed smoke-twilio smoke-twilio-live smoke-aws smoke-aws-dry
 
 setup:
 	uv sync
@@ -18,6 +18,14 @@ test-unit:
 lint:
 	uv run ruff format --check .
 	uv run ruff check .
+
+# The CloudFormation templates in deploy/, checked against AWS's resource schemas. Offline and
+# credential-free, which is why it can run in CI: applying a template needs an admin nobody in
+# this repository has. It does not validate everything — MatchingEventTypes is typed as a plain
+# array of strings, so a typo there passes here and stops delivery silently. `make smoke-aws`
+# after the deploy is what covers that.
+lint-infra:
+	uv run cfn-lint deploy/*.yaml
 
 format:
 	uv run ruff format .

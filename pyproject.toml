@@ -36,6 +36,11 @@ dependencies = [
 
 [dependency-groups]
 dev = [
+  # cfn-lint: validates the CloudFormation templates in deploy/ against AWS's own resource
+  # schemas, offline and without credentials. It is the only automated check those templates
+  # can have — nothing in CI may create an AWS resource — and it catches the failure that is
+  # most likely and least visible: a property or type that does not exist.
+  "cfn-lint>=1.22",
   # httpx: required by Starlette's TestClient.
   "httpx>=0.27",
   # import-linter: architecture test (the domain stays free of infrastructure).

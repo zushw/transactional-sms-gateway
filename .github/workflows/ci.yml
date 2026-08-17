@@ -24,6 +24,9 @@ jobs:
         run: uv run mypy
       - name: Architecture contracts
         run: uv run lint-imports
+      - name: Infrastructure templates
+        # Offline: cfn-lint validates against bundled AWS resource schemas and never calls AWS.
+        run: make lint-infra
       - name: Tests
         # --cov enforces the fail_under threshold from pyproject.toml.
         run: uv run pytest --cov
