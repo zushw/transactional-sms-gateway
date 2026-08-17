@@ -2,9 +2,15 @@
 
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
+from types import ModuleType
+from typing import Any
+
+import pytest
+import structlog
 
 from sms.domain.model.body import MessageBody
 from sms.domain.model.ids import IdempotencyKey, MessageId
@@ -36,6 +42,40 @@ class MutableClock:
 
     def advance(self, delta: timedelta) -> None:
         self.current += delta
+
+
+def capture_module_events(
+    monkeypatch: pytest.MonkeyPatch, module: ModuleType
+) -> list[dict[str, Any]]:
+    """Capture the events one module's ``_logger`` emits, whatever the global configuration is.
+
+    ``structlog.testing.capture_logs`` cannot be used for this: the production configuration
+    sets ``cache_logger_on_first_use``, and a module-level logger that has already been bound
+    and cached can never be intercepted again. That makes capture_logs order-dependent — it
+    works until some earlier test in the session has made that module log once, and then stops,
+    which is a test that reports a problem the code does not have.
+
+    Swapping the module's logger for one carrying its own processor chain does not care what ran
+    before. monkeypatch restores the original at teardown.
+    """
+    events: list[dict[str, Any]] = []
+
+    def record(_logger: Any, _method_name: str, event_dict: Any) -> Any:
+        events.append(dict(event_dict))
+        # Nothing downstream: the wrapped logger is None, so the event must not be rendered.
+        raise structlog.DropEvent
+
+    monkeypatch.setattr(
+        module,
+        "_logger",
+        structlog.wrap_logger(
+            None,
+            processors=[record],
+            # Every level, regardless of the level the global filter happens to be set to.
+            wrapper_class=structlog.make_filtering_bound_logger(logging.DEBUG),
+        ),
+    )
+    return events
 
 
 def build_message(

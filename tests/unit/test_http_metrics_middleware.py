@@ -15,14 +15,15 @@ from typing import Any
 import pytest
 from fastapi import FastAPI
 from starlette.testclient import TestClient
-from structlog.testing import capture_logs
 
+from sms.adapters.inbound.http import metrics as http_metrics
 from sms.adapters.inbound.http.metrics import (
     REQUEST_EVENT,
     UNMATCHED_ROUTE,
     MetricsMiddleware,
 )
 from sms.config.metrics import METRIC_SPECS
+from tests.unit.helpers import capture_module_events
 
 NUMBER = "+14155552671"
 
@@ -68,29 +69,38 @@ def _events(logs: Sequence[MutableMapping[str, Any]]) -> list[MutableMapping[str
 
 
 class TestRouteTemplate:
-    def test_the_dimension_is_the_template_not_the_path(self) -> None:
+    def test_the_dimension_is_the_template_not_the_path(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
         """The opt-out route carries the recipient's number in its path. A raw path as a
         dimension would write PII into a metric and give every recipient their own billable
         series."""
-        with capture_logs() as logs, TestClient(_app()) as client:
+        logs = capture_module_events(monkeypatch, http_metrics)
+        with TestClient(_app()) as client:
             assert client.delete(f"/v1/consents/{NUMBER}").status_code == 204
 
         event = _events(logs)[0]
         assert event["route"] == "/v1/consents/{phone}"
         assert "14155552671" not in json.dumps(event)
 
-    def test_an_unmatched_path_is_never_used_as_a_dimension(self) -> None:
+    def test_an_unmatched_path_is_never_used_as_a_dimension(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
         """An unrouted path is caller-controlled: substituting it would let a caller mint
         unbounded series, and a typo on the opt-out route would carry a number into one."""
-        with capture_logs() as logs, TestClient(_app()) as client:
+        logs = capture_module_events(monkeypatch, http_metrics)
+        with TestClient(_app()) as client:
             assert client.get(f"/v1/consent/{NUMBER}").status_code == 404
 
         event = _events(logs)[0]
         assert event["route"] == UNMATCHED_ROUTE
         assert "14155552671" not in json.dumps(event)
 
-    def test_a_path_parameter_does_not_fragment_the_series(self) -> None:
-        with capture_logs() as logs, TestClient(_app()) as client:
+    def test_a_path_parameter_does_not_fragment_the_series(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        logs = capture_module_events(monkeypatch, http_metrics)
+        with TestClient(_app()) as client:
             client.get("/v1/messages/abc")
             client.get("/v1/messages/def")
 
@@ -101,28 +111,33 @@ class TestRouteTemplate:
 
 
 class TestMeasurement:
-    def test_the_status_is_captured_as_a_string(self) -> None:
-        with capture_logs() as logs, TestClient(_app()) as client:
+    def test_the_status_is_captured_as_a_string(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        logs = capture_module_events(monkeypatch, http_metrics)
+        with TestClient(_app()) as client:
             client.get("/v1/messages/abc")
 
         assert _events(logs)[0]["status"] == "200"
 
-    def test_the_duration_is_reported_in_milliseconds(self) -> None:
-        with capture_logs() as logs, TestClient(_app(clock=_StepClock(0.25))) as client:
+    def test_the_duration_is_reported_in_milliseconds(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        logs = capture_module_events(monkeypatch, http_metrics)
+        with TestClient(_app(clock=_StepClock(0.25))) as client:
             client.get("/v1/messages/abc")
 
         assert _events(logs)[0]["duration_ms"] == 250.0
 
-    def test_the_method_is_recorded(self) -> None:
-        with capture_logs() as logs, TestClient(_app()) as client:
+    def test_the_method_is_recorded(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        logs = capture_module_events(monkeypatch, http_metrics)
+        with TestClient(_app()) as client:
             client.delete(f"/v1/consents/{NUMBER}")
 
         assert _events(logs)[0]["method"] == "DELETE"
 
-    def test_a_request_that_raises_is_still_measured(self) -> None:
+    def test_a_request_that_raises_is_still_measured(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """An endpoint that only ever explodes would otherwise be invisible in the metric."""
-        client = TestClient(_app(), raise_server_exceptions=False)
-        with capture_logs() as logs, client:
+        logs = capture_module_events(monkeypatch, http_metrics)
+        with TestClient(_app(), raise_server_exceptions=False) as client:
             assert client.get("/boom").status_code == 500
 
         event = _events(logs)[0]
@@ -131,18 +146,22 @@ class TestMeasurement:
 
 
 class TestExclusions:
-    def test_probes_are_not_measured(self) -> None:
+    def test_probes_are_not_measured(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """A probe every ten seconds is ~8.6k requests a day per replica: it would dominate the
         latency series it is not part of. Process liveness is a separate signal (P5)."""
-        with capture_logs() as logs, TestClient(_app()) as client:
+        logs = capture_module_events(monkeypatch, http_metrics)
+        with TestClient(_app()) as client:
             assert client.get("/health").status_code == 200
 
         assert _events(logs) == []
 
-    def test_a_non_http_scope_passes_straight_through(self) -> None:
+    def test_a_non_http_scope_passes_straight_through(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
         # TestClient's context manager runs the lifespan, which is a non-http scope; reaching
         # the request below at all proves it was forwarded rather than measured.
-        with capture_logs() as logs, TestClient(_app()) as client:
+        logs = capture_module_events(monkeypatch, http_metrics)
+        with TestClient(_app()) as client:
             client.get("/v1/messages/abc")
 
         assert len(_events(logs)) == 1

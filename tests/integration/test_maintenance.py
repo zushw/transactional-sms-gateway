@@ -4,10 +4,11 @@ the 30-day body retention purge."""
 import uuid
 from datetime import timedelta
 
+import pytest
 from sqlalchemy.orm import Session, sessionmaker
-from structlog.testing import capture_logs
 
 from sms.adapters.outbound.persistence.uow import SqlAlchemyUnitOfWork
+from sms.application import sweep_stuck_messages as sweep_module
 from sms.application.purge_message_bodies import PurgeMessageBodies
 from sms.application.sweep_stuck_messages import (
     SweepConfig,
@@ -18,7 +19,7 @@ from sms.domain.model.ids import MessageId
 from sms.domain.model.inbound import InboundMessage, Keyword
 from sms.domain.model.message import Message, MessageStatus
 from sms.domain.model.phone import PhoneNumber
-from tests.unit.helpers import NOW, FixedClock, build_message
+from tests.unit.helpers import NOW, FixedClock, build_message, capture_module_events
 
 SWEEP_CONFIG = SweepConfig(stuck_sending_after_seconds=600, requeue_queued_after_seconds=300)
 
@@ -78,13 +79,14 @@ class TestSweep:
         assert _status(session_factory, healthy.id) is MessageStatus.SENDING
 
     def test_the_heartbeat_is_emitted_even_when_nothing_was_swept(
-        self, session_factory: sessionmaker[Session]
+        self, session_factory: sessionmaker[Session], monkeypatch: pytest.MonkeyPatch
     ) -> None:
         """The dead-beat alarm is the *absence* of sweep_completed, so a sweep that found
         nothing has to say so — otherwise an idle healthy gateway looks exactly like a beat that
         has died, and the alarm fires until whoever is on call learns to ignore it."""
-        with capture_logs() as logs:
-            result = self._sweeper(session_factory, RecordingSendQueue()).execute()
+        logs = capture_module_events(monkeypatch, sweep_module)
+
+        result = self._sweeper(session_factory, RecordingSendQueue()).execute()
 
         assert result == SweepResult(failed_for_reconciliation=0, requeued=0)
         heartbeats = [entry for entry in logs if entry["event"] == "sweep_completed"]
@@ -93,14 +95,14 @@ class TestSweep:
         assert heartbeats[0]["requeued"] == 0
 
     def test_the_heartbeat_reports_what_the_sweep_did(
-        self, session_factory: sessionmaker[Session]
+        self, session_factory: sessionmaker[Session], monkeypatch: pytest.MonkeyPatch
     ) -> None:
         stuck = build_message(idempotency_key="stuck")
         stuck.mark_sending(NOW - timedelta(minutes=30))
         _persist(session_factory, stuck)
+        logs = capture_module_events(monkeypatch, sweep_module)
 
-        with capture_logs() as logs:
-            self._sweeper(session_factory, RecordingSendQueue()).execute()
+        self._sweeper(session_factory, RecordingSendQueue()).execute()
 
         heartbeat = next(entry for entry in logs if entry["event"] == "sweep_completed")
         assert heartbeat["failed_for_reconciliation"] == 1
