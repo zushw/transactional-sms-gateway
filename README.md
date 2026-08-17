@@ -18,7 +18,9 @@ consumer (AWS); either way they are translated into neutral types before reachin
 Wiring is manual, in a single composition root (`config/`).
 
 Detailed design in [docs/design.md](docs/design.md); the reasoning behind every choice, including
-the AWS provider and the country scope, in [docs/decisions.md](docs/decisions.md).
+the AWS provider and the country scope, in [docs/decisions.md](docs/decisions.md); what is built,
+what is validated against real provider traffic and what is planned, in
+[docs/roadmap.md](docs/roadmap.md).
 
 ## Run it in 5 minutes
 
