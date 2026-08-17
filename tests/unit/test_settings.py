@@ -75,3 +75,32 @@ def test_enabling_a_country_with_its_price_is_accepted() -> None:
 def test_quiet_hours_override_is_validated_at_load() -> None:
     with pytest.raises(ValidationError):
         make_settings(quiet_hours_overrides={55: {"start_hour": 22, "end_hour": 9}})
+
+
+class TestMetricsLogLevelGuard:
+    """A level above INFO drops the event before any processor runs, so it would disable the
+    metrics silently — and the dead-beat alarm is defined as the *absence* of one of them, so it
+    would then fire on a healthy system until whoever is on call learned to ignore it."""
+
+    @pytest.mark.parametrize("level", ["WARNING", "warning", "ERROR", "CRITICAL"])
+    def test_a_level_above_info_refuses_to_boot(self, level: str) -> None:
+        with pytest.raises(ValidationError, match="SMS_METRICS_ENABLED"):
+            make_settings(log_level=level)
+
+    def test_the_error_names_the_log_level_variable_too(self) -> None:
+        with pytest.raises(ValidationError, match="SMS_LOG_LEVEL"):
+            make_settings(log_level="WARNING")
+
+    @pytest.mark.parametrize("level", ["INFO", "DEBUG", "debug"])
+    def test_info_and_below_are_accepted(self, level: str) -> None:
+        assert make_settings(log_level=level).metrics_enabled is True
+
+    def test_disabling_the_metrics_allows_a_quieter_log(self) -> None:
+        settings = make_settings(log_level="WARNING", metrics_enabled=False)
+        assert settings.metrics_enabled is False
+
+    def test_metrics_are_enabled_by_default(self) -> None:
+        """An observability feature that has to be switched on is one that will be found off
+        during the incident it existed to catch."""
+        assert make_settings().metrics_enabled is True
+        assert make_settings().metrics_namespace == "SmsGateway"

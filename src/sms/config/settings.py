@@ -3,12 +3,14 @@ environment variables (prefix ``SMS_``), optionally via a local ``.env`` file.""
 
 from __future__ import annotations
 
+import logging
 from decimal import Decimal
 from typing import Literal, Self
 
 from pydantic import BaseModel, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from sms.config.logging import resolve_log_level
 from sms.domain.model.phone import US_COUNTRY_CODE, PhoneNumber
 from sms.domain.model.quiet_hours import QuietHoursPolicy
 
@@ -123,6 +125,13 @@ class Settings(BaseSettings):
     sweep_stuck_sending_after_seconds: int = 600
     sweep_requeue_queued_after_seconds: int = 300
 
+    # Observability (D-028): metrics ride on the existing log events as CloudWatch EMF lines on
+    # stdout. Enabled by default — a detector that has to be switched on reintroduces exactly
+    # the silence it exists to remove, and outside CloudWatch the whole cost is a few extra
+    # fields on lines that were already being written.
+    metrics_enabled: bool = True
+    metrics_namespace: str = "SmsGateway"
+
     @model_validator(mode="after")
     def _validate_from_numbers(self) -> Self:
         if not self.from_numbers:
@@ -159,6 +168,23 @@ class Settings(BaseSettings):
         if self.provider == "twilio" and not (self.twilio_account_sid and self.twilio_auth_token):
             raise ValueError(
                 "SMS_PROVIDER=twilio requires SMS_TWILIO_ACCOUNT_SID and SMS_TWILIO_AUTH_TOKEN"
+            )
+        return self
+
+    @model_validator(mode="after")
+    def _validate_metrics_log_level(self) -> Self:
+        # structlog's filtering bound logger drops an event *before* any processor runs, so a
+        # level above INFO does not merely quieten the logs — it silently stops every metric
+        # derived from an INFO event, SweepRuns among them. And the absence of SweepRuns *is*
+        # the dead-beat alarm, so raising the log level would fire that alarm on a perfectly
+        # healthy system and teach whoever is on call to ignore it. Refuse to boot instead,
+        # naming both variables (the D-026(e) precedent).
+        if self.metrics_enabled and resolve_log_level(self.log_level) > logging.INFO:
+            raise ValueError(
+                f"SMS_LOG_LEVEL={self.log_level!r} silences the INFO events the metrics are "
+                "derived from, including the SweepRuns beat heartbeat whose absence is the "
+                "dead-beat alarm. Use INFO or DEBUG, or set SMS_METRICS_ENABLED=false to "
+                "accept losing the alarms."
             )
         return self
 

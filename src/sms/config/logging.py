@@ -83,8 +83,18 @@ class MaskPiiFilter(logging.Filter):
         return True
 
 
+def resolve_log_level(log_level: str) -> int:
+    """Level name to stdlib level, falling back to INFO for an unrecognised name.
+
+    Shared with the settings validator on purpose: that validator refuses to boot when the
+    level would silence the events the metrics are derived from, and a second copy of this
+    mapping could disagree with the level the logger actually installs.
+    """
+    return logging.getLevelNamesMapping().get(log_level.upper(), logging.INFO)
+
+
 def configure_logging(log_level: str) -> None:
-    level = logging.getLevelNamesMapping().get(log_level.upper(), logging.INFO)
+    level = resolve_log_level(log_level)
 
     # Attach to the root logger so any stdlib logger inherits it, and to uvicorn's loggers
     # explicitly: uvicorn installs its own handlers with propagate=False, so the root filter

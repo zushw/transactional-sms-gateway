@@ -105,7 +105,9 @@ Prefix `SMS_`. Copy `.env.example` to `.env` (never committed).
 | `SMS_BODY_RETENTION_DAYS` | no (30) | message body retention |
 | `SMS_SWEEP_STUCK_SENDING_AFTER_SECONDS` | no (600) | age at which a stalled `sending` message is failed |
 | `SMS_SWEEP_REQUEUE_QUEUED_AFTER_SECONDS` | no (300) | age at which an orphaned `queued` message is re-enqueued |
-| `SMS_LOG_LEVEL` | no (INFO) | log level (structured JSON via structlog) |
+| `SMS_LOG_LEVEL` | no (INFO) | log level (structured JSON via structlog); above INFO the settings refuse to boot while metrics are enabled — it would silence them |
+| `SMS_METRICS_ENABLED` | no (true) | emit CloudWatch EMF metrics on stdout (D-028) |
+| `SMS_METRICS_NAMESPACE` | no (`SmsGateway`) | CloudWatch namespace for those metrics |
 
 Sending requires registered consent for the destination number — `make seed` registers the demo
 number, or register through the API:
