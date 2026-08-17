@@ -5,11 +5,13 @@ import uuid
 from datetime import timedelta
 
 from sqlalchemy.orm import Session, sessionmaker
+from structlog.testing import capture_logs
 
 from sms.adapters.outbound.persistence.uow import SqlAlchemyUnitOfWork
 from sms.application.purge_message_bodies import PurgeMessageBodies
 from sms.application.sweep_stuck_messages import (
     SweepConfig,
+    SweepResult,
     SweepStuckMessages,
 )
 from sms.domain.model.ids import MessageId
@@ -74,6 +76,35 @@ class TestSweep:
             assert failed is not None
             assert failed.provider_error_code == "reconciliation_required"
         assert _status(session_factory, healthy.id) is MessageStatus.SENDING
+
+    def test_the_heartbeat_is_emitted_even_when_nothing_was_swept(
+        self, session_factory: sessionmaker[Session]
+    ) -> None:
+        """The dead-beat alarm is the *absence* of sweep_completed, so a sweep that found
+        nothing has to say so — otherwise an idle healthy gateway looks exactly like a beat that
+        has died, and the alarm fires until whoever is on call learns to ignore it."""
+        with capture_logs() as logs:
+            result = self._sweeper(session_factory, RecordingSendQueue()).execute()
+
+        assert result == SweepResult(failed_for_reconciliation=0, requeued=0)
+        heartbeats = [entry for entry in logs if entry["event"] == "sweep_completed"]
+        assert len(heartbeats) == 1
+        assert heartbeats[0]["failed_for_reconciliation"] == 0
+        assert heartbeats[0]["requeued"] == 0
+
+    def test_the_heartbeat_reports_what_the_sweep_did(
+        self, session_factory: sessionmaker[Session]
+    ) -> None:
+        stuck = build_message(idempotency_key="stuck")
+        stuck.mark_sending(NOW - timedelta(minutes=30))
+        _persist(session_factory, stuck)
+
+        with capture_logs() as logs:
+            self._sweeper(session_factory, RecordingSendQueue()).execute()
+
+        heartbeat = next(entry for entry in logs if entry["event"] == "sweep_completed")
+        assert heartbeat["failed_for_reconciliation"] == 1
+        assert heartbeat["requeued"] == 0
 
     def test_orphaned_queued_is_reenqueued_once(
         self, session_factory: sessionmaker[Session]

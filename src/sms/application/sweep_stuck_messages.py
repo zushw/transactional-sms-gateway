@@ -73,8 +73,10 @@ class SweepStuckMessages:
         for message in stale:
             self._queue.enqueue_dispatch(message.id)
 
-        if stuck or stale:
-            _logger.info(
-                "sweep_completed", failed_for_reconciliation=len(stuck), requeued=len(stale)
-            )
+        # Unconditional, including a sweep that found nothing: this line is the beat's
+        # heartbeat. The operational alarm for a dead beat is defined as the *absence* of it
+        # (deploy-checklist section 6), and while it only fired when there was something to
+        # report, an idle-but-healthy gateway was indistinguishable from a beat that had died —
+        # the alarm would have fired on a healthy system until whoever was on call ignored it.
+        _logger.info("sweep_completed", failed_for_reconciliation=len(stuck), requeued=len(stale))
         return SweepResult(failed_for_reconciliation=len(stuck), requeued=len(stale))
