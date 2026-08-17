@@ -1,0 +1,91 @@
+AWSTemplateFormatVersion: "2010-09-09"
+
+Description: >-
+  SMS Gateway — the minimum permissions the running processes need, as two managed policies.
+  Deploy after events.yaml, whose exports this stack imports.
+
+# No role and no user here on purpose. The trust policy is the one thing that depends on where
+# the processes actually run — an ECS task role, an EC2 instance profile, or an IAM user with
+# keys outside AWS — and that decision belongs to the round that codifies the runtime. Attach
+# these policies to whatever the deployment ends up using.
+#
+# On ECS or EC2 boto3 resolves the role on its own, which is why no AWS credential ever appears
+# in .env (deploy-checklist.md 2.4).
+
+Parameters:
+  EventsStackName:
+    Type: String
+    Default: sms-events
+    Description: Name of the deployed events.yaml stack.
+
+  PhoneNumberId:
+    Type: String
+    Default: "*"
+    AllowedPattern: "^(\\*|[A-Za-z0-9-]+)$"
+    Description: >-
+      Id of the toll-free number the gateway sends from — the id only, not the ARN. The default
+      "*" allows any number in this account and exists because the number is usually bought after
+      the first deploy; narrow it to the real id once the number exists.
+
+Resources:
+  # Splitting send from consume follows the processes: the worker sends and never touches SQS,
+  # the events consumer drains SQS and never sends. The single combined policy in
+  # deploy-checklist.md 2.4 grants each process the other's permissions for no reason.
+  SendPolicy:
+    Type: AWS::IAM::ManagedPolicy
+    Properties:
+      ManagedPolicyName: !Sub "${AWS::StackName}-send"
+      Description: Sending through AWS End User Messaging. Attach to the worker's identity.
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          # Both resources in the same statement, and both are required: SendTextMessage is
+          # authorized against the number *and* the configuration set at once. Granting only the
+          # number yields AccessDeniedException without saying which resource was missing, and
+          # dropping the configuration set from the call instead is not an option — without it
+          # AWS emits no delivery event and the message sits in `sent` forever (D-022).
+          - Sid: SendTextMessages
+            Effect: Allow
+            Action: sms-voice:SendTextMessage
+            Resource:
+              - !Sub "arn:${AWS::Partition}:sms-voice:${AWS::Region}:${AWS::AccountId}:phone-number/${PhoneNumberId}"
+              - !ImportValue
+                Fn::Sub: "${EventsStackName}-ConfigurationSetArn"
+
+  ConsumePolicy:
+    Type: AWS::IAM::ManagedPolicy
+    Properties:
+      ManagedPolicyName: !Sub "${AWS::StackName}-consume"
+      Description: Draining the event queues. Attach to the events consumer's identity.
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          # ChangeMessageVisibility is not optional padding: the consumer shortens visibility to
+          # release a delivery report that lost the race with the dispatch commit, and without
+          # this permission that ordinary race waits out the full visibility timeout instead
+          # (D-021). GetQueueAttributes is what the queue client reads at startup.
+          - Sid: DrainEventQueues
+            Effect: Allow
+            Action:
+              - sqs:ReceiveMessage
+              - sqs:DeleteMessage
+              - sqs:ChangeMessageVisibility
+              - sqs:GetQueueAttributes
+            Resource:
+              - !ImportValue
+                Fn::Sub: "${EventsStackName}-DlrQueueArn"
+              - !ImportValue
+                Fn::Sub: "${EventsStackName}-InboundQueueArn"
+
+Outputs:
+  SendPolicyArn:
+    Description: Attach to the identity running the worker.
+    Value: !Ref SendPolicy
+    Export:
+      Name: !Sub "${AWS::StackName}-SendPolicyArn"
+
+  ConsumePolicyArn:
+    Description: Attach to the identity running the events consumer.
+    Value: !Ref ConsumePolicy
+    Export:
+      Name: !Sub "${AWS::StackName}-ConsumePolicyArn"
