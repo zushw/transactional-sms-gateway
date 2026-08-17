@@ -62,6 +62,7 @@ make setup        # uv sync
 make test-unit    # domain + architecture tests (no Docker)
 make test         # full suite with coverage (requires a running Docker)
 make lint typecheck
+make lint-infra   # cfn-lint over the CloudFormation templates in deploy/ (offline)
 make audit        # CVE audit of the dependencies that ship
 ```
 
@@ -167,6 +168,14 @@ Two things to know before changing logging:
   runs, disabling the alarms quietly. The settings refuse to boot on that combination.
 
 ## Deploy
+
+The AWS surroundings the gateway needs — configuration set, SNS topics, SQS queues and their
+policies, the alarms, the IAM policies — are CloudFormation templates in [deploy/](deploy/), with
+the commands and the troubleshooting in [deploy/README.md](deploy/README.md). `make lint-infra`
+validates them offline and runs in CI; applying them needs an admin identity (D-029).
+
+The toll-free number is deliberately not one of those resources: releasing one is permanent and
+its registration takes up to 15 business days, so no `delete-stack` can reach it.
 
 Full checklist — provider provisioning, compliance, security, operations, rollback — in
 [docs/deploy-checklist.md](docs/deploy-checklist.md).
