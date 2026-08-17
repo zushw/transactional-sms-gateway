@@ -151,6 +151,21 @@ A message body never appears in an INFO-level log. Bodies are deleted from the d
 days (the retention job); metadata and status remain. Error payloads returned to callers are
 masked too.
 
+## Observability
+
+Metrics ride on the JSON log lines as CloudWatch EMF, emitted by every process (D-028) — there is
+no `/metrics` endpoint, because three of the four processes serve no HTTP. Dispatch outcomes,
+delivery-report handling, the beat's heartbeat and HTTP latency are covered; the full list is in
+[docs/design.md](docs/design.md#observability) and the alarm definitions built on them in
+[docs/deploy-checklist.md](docs/deploy-checklist.md) §6.
+
+Two things to know before changing logging:
+
+- A log event named in `src/sms/config/metrics.py` is part of the monitoring contract. Renaming it
+  silently removes a metric — the tests that drive those code paths are what catch it.
+- `SMS_LOG_LEVEL` above INFO would drop the events the metrics derive from before the processor
+  runs, disabling the alarms quietly. The settings refuse to boot on that combination.
+
 ## Deploy
 
 Full checklist — provider provisioning, compliance, security, operations, rollback — in
