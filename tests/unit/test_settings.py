@@ -6,6 +6,7 @@ from typing import Any
 import pytest
 from pydantic import ValidationError
 
+from sms.config.metrics import metrics_config
 from sms.config.settings import Settings
 
 
@@ -75,6 +76,22 @@ def test_enabling_a_country_with_its_price_is_accepted() -> None:
 def test_quiet_hours_override_is_validated_at_load() -> None:
     with pytest.raises(ValidationError):
         make_settings(quiet_hours_overrides={55: {"start_hour": 22, "end_hour": 9}})
+
+
+class TestMetricsConfig:
+    def test_disabling_the_metrics_yields_no_configuration(self) -> None:
+        """The off switch the README and the deploy checklist both document. Inverting this
+        condition would leave metrics running when they were turned off and silent when they were
+        turned on, and nothing else in the system would notice either way."""
+        settings = make_settings(metrics_enabled=False, log_level="WARNING")
+        assert metrics_config(settings) is None
+
+    def test_the_configuration_carries_the_namespace_and_the_provider(self) -> None:
+        config = metrics_config(make_settings(metrics_namespace="Custom", provider="fake"))
+
+        assert config is not None
+        assert config.namespace == "Custom"
+        assert config.provider == "fake"
 
 
 class TestMetricsLogLevelGuard:

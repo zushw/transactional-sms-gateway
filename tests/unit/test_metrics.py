@@ -6,6 +6,8 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any
 
+import pytest
+
 from sms.application.dispatch_message import DispatchOutcome
 from sms.config.metrics import (
     DISPATCH_OUTCOMES_METRIC,
@@ -16,14 +18,18 @@ from sms.config.metrics import (
 )
 from tests.unit.helpers import NOW, FixedClock
 
-# The five alarms of docs/deploy-checklist.md section 6, by the log event each one watches.
-CHECKLIST_ALARM_EVENTS = (
-    "message_requires_reconciliation",
-    "status_event_unmatched",
-    "dispatch_failed_permanent",
-    "aws_quota_exhausted",
-    "sweep_completed",
-)
+# The five alarms of docs/deploy-checklist.md section 6.2, as log event -> the metric name that
+# section creates the alarm on. Both halves are pinned: the event name because renaming it loses
+# the metric, and the metric name because it is now a published contract — a deployed alarm whose
+# metric was renamed stops receiving data, and an alarm receiving no data does not complain.
+CHECKLIST_ALARM_METRICS = {
+    "message_requires_reconciliation": "MessagesRequiringReconciliation",
+    "status_event_unmatched": "StatusEventsUnmatched",
+    "dispatch_failed_permanent": DISPATCH_OUTCOMES_METRIC,
+    "aws_quota_exhausted": "AwsQuotaExhausted",
+    "sweep_completed": "SweepRuns",
+}
+HTTP_EVENT = "http_request_completed"
 
 
 def _config(specs: Mapping[str, tuple[MetricSpec, ...]] | None = None) -> MetricsConfig:
@@ -172,6 +178,22 @@ class TestDroppedMetrics:
         line = _emit({"event": "held_messages_released", "count": True})
         assert "_aws" not in line
 
+    def test_a_value_that_cannot_be_rendered_does_not_break_the_log_call(self) -> None:
+        """A metric must never take down the code it measures. This processor runs inside a use
+        case's own log call — DispatchMessage logs between two commits — so raising here would
+        abort work that has nothing to do with observability. The line goes out regardless."""
+
+        class Unrenderable:
+            def __str__(self) -> str:
+                raise RuntimeError("cannot render")
+
+        specs = {"leaky_event": (MetricSpec("Leaky", dimension_fields=("to",)),)}
+
+        line = _emit({"event": "leaky_event", "to": Unrenderable()}, specs)
+
+        assert "_aws" not in line
+        assert line["event"] == "leaky_event"
+
     def test_a_structured_dimension_value_drops_the_metric(self) -> None:
         specs = {
             "http_request_completed": (
@@ -222,8 +244,32 @@ class TestAlarmCoverage:
         }
         assert covered == {outcome.value for outcome in DispatchOutcome}
 
-    def test_each_of_the_five_checklist_alarms_has_a_metric_row(self) -> None:
-        assert set(CHECKLIST_ALARM_EVENTS) <= set(METRIC_SPECS)
+    @pytest.mark.parametrize(("event", "metric"), sorted(CHECKLIST_ALARM_METRICS.items()))
+    def test_each_checklist_alarm_still_has_the_metric_it_alarms_on(
+        self, event: str, metric: str
+    ) -> None:
+        assert event in METRIC_SPECS
+        assert metric in {spec.name for spec in METRIC_SPECS[event]}
+
+
+class TestHttpSpecs:
+    def test_the_http_metrics_carry_no_provider_dimension(self) -> None:
+        """An HTTP series has nothing to do with the SMS provider. Including it would fragment
+        every route's history the moment the provider is switched, for no diagnostic gain."""
+        assert [spec.include_provider for spec in METRIC_SPECS[HTTP_EVENT]] == [False, False]
+
+    def test_the_duration_is_declared_in_milliseconds(self) -> None:
+        """The alarm is a p95 in milliseconds. In the wrong unit it reads as a plausible number
+        and is wrong by a factor of a thousand — a threshold that never fires."""
+        duration = next(
+            spec for spec in METRIC_SPECS[HTTP_EVENT] if spec.name == "HttpRequestDuration"
+        )
+        assert duration.unit == "Milliseconds"
+        assert duration.value_field == "duration_ms"
+
+    def test_the_route_is_a_dimension_of_both_http_metrics(self) -> None:
+        for spec in METRIC_SPECS[HTTP_EVENT]:
+            assert "route" in spec.dimension_fields
 
     def test_no_dimension_is_drawn_from_an_identifier_field(self) -> None:
         """A dimension is written to the line in clear and multiplies the billable series

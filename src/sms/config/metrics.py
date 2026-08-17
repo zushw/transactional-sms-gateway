@@ -256,7 +256,14 @@ def add_emf_metrics(
         specs = config.specs.get(name)
         if specs is None:
             return event_dict
-        emf = _build_emf(specs, event_dict, config)
+        try:
+            emf = _build_emf(specs, event_dict, config)
+        except Exception:
+            # A metric must never take down the code it measures. This runs inside a use case's
+            # own log call — DispatchMessage logs between two commits — so an exception here
+            # would abort work that has nothing to do with observability. The event still goes
+            # out without its envelope, which is both the safe degradation and the evidence.
+            return event_dict
         if emf is None:
             return event_dict
         return {**event_dict, **emf}

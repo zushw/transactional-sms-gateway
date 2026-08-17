@@ -17,6 +17,7 @@ import structlog
 
 from sms.config.logging import configure_logging
 from sms.config.metrics import MetricsConfig, MetricSpec
+from sms.domain.model.phone import PhoneNumber
 from tests.unit.helpers import FixedClock
 
 NUMBER = "+14155552671"
@@ -110,11 +111,6 @@ class TestMaskingStillApplies:
     def test_a_value_lifted_into_a_dimension_is_masked_too(
         self, capsys: pytest.CaptureFixture[str]
     ) -> None:
-        """Defence in depth, and the reason the EMF processor runs before the mask. The real
-        table forbids an identifier as a dimension (a dedicated test pins that), but if one ever
-        landed there, ordering the processors this way is what stops it reaching the line in
-        clear — and a dimension value is exactly the kind of field a mask applied earlier would
-        never have seen."""
         specs = {"leaky_event": (MetricSpec("Leaky", dimension_fields=("to",)),)}
         configure_logging("INFO", metrics=_config(specs))
         structlog.get_logger(__name__).info("leaky_event", to=NUMBER)
@@ -123,3 +119,23 @@ class TestMaskingStillApplies:
         assert line["Leaky"] == 1.0
         assert line["to"] == MASKED
         assert NUMBER not in json.dumps(line)
+
+    def test_a_dimension_lifted_from_a_value_object_is_masked(
+        self, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        """This is what the processor order actually buys, and the case that makes it more than
+        cosmetic: ``mask_pii`` only rewrites ``str`` values, so a value object in the event
+        survives it untouched — while the metrics processor stringifies whatever it lifts into a
+        dimension. Ordered before the mask, that new string is masked like any other; ordered
+        after, the number would reach the line in clear.
+
+        Reaching this today takes one typo — ``to=message.to`` instead of ``to=message.to.value``.
+        """
+        specs = {"leaky_event": (MetricSpec("Leaky", dimension_fields=("to",)),)}
+        configure_logging("INFO", metrics=_config(specs))
+        structlog.get_logger(__name__).info("leaky_event", to=PhoneNumber(NUMBER))
+
+        line = _emitted(capsys)
+        assert line["Leaky"] == 1.0
+        assert NUMBER not in json.dumps(line)
+        assert MASKED in line["to"]
