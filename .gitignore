@@ -1,0 +1,20 @@
+# Environment / secrets
+.env
+
+# Python
+.venv/
+__pycache__/
+*.pyc
+
+# Tooling
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.import_linter_cache/
+.coverage
+# Transient export written by `make audit`; removed on success.
+.audit-requirements.txt
+dist/
+
+# Superseded planning and research material, kept out of the delivery.
+.temp/

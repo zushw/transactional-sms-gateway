@@ -1,0 +1,156 @@
+[project]
+name = "sms"
+version = "0.1.0"
+description = "Internal transactional SMS gateway (AWS End User Messaging / Twilio)"
+readme = "README.md"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+  # alembic: versioned schema migrations.
+  "alembic>=1.13",
+  # boto3: official AWS SDK (End User Messaging for sending, SQS for events).
+  "boto3>=1.35",
+  # celery[redis]: send and event queues; the redis extra brings the kombu transport.
+  "celery[redis]>=5.4",
+  # fastapi: the HTTP API.
+  "fastapi>=0.115",
+  # phonenumbers: E.164 validation and normalization.
+  "phonenumbers>=8.13",
+  # psycopg[binary]: PostgreSQL driver used by SQLAlchemy 2.0.
+  "psycopg[binary]>=3.2",
+  # pydantic / pydantic-settings: edge validation and environment-based configuration.
+  "pydantic>=2.8",
+  "pydantic-settings>=2.4",
+  # python-multipart: required by Starlette to parse form-encoded bodies (Twilio webhooks).
+  "python-multipart>=0.0.32",
+  # redis: direct client for the readiness check and the rate limiter.
+  "redis>=5.0",
+  # sqlalchemy: persistence.
+  "sqlalchemy>=2.0.32",
+  # structlog: structured JSON logging.
+  "structlog>=24.4",
+  # twilio: the provider's official SDK.
+  "twilio>=9.11.0",
+  # uvicorn: ASGI server; FastAPI does not embed one.
+  "uvicorn>=0.30",
+]
+
+[dependency-groups]
+dev = [
+  # httpx: required by Starlette's TestClient.
+  "httpx>=0.27",
+  # import-linter: architecture test (the domain stays free of infrastructure).
+  "import-linter>=2.0",
+  "mypy>=1.11",
+  # pip-audit: CVE audit of the dependencies that actually ship (see `make audit`).
+  "pip-audit>=2.7",
+  "pytest>=8.3",
+  # pytest-cov: coverage measurement and the fail_under threshold below.
+  "pytest-cov>=7.1.0",
+  "ruff>=0.6",
+  # testcontainers: real Postgres and Redis in the integration tests.
+  "testcontainers[postgres,redis]>=4.8",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/sms"]
+
+[tool.ruff]
+line-length = 100
+src = ["src", "tests"]
+target-version = "py312"
+
+[tool.ruff.lint]
+select = [
+  "E", "W", "F", "I", "N", "UP", "B", "C4", "SIM", "RET", "RUF",
+  "T20",  # no print — logging always goes through structlog
+  "DTZ",  # no naive datetime — every timestamp in the system is aware/UTC
+  "PIE",
+]
+
+[tool.ruff.lint.isort]
+known-first-party = ["sms"]
+
+[tool.mypy]
+python_version = "3.12"
+strict = true
+files = ["src", "tests", "migrations", "scripts"]
+mypy_path = "src"
+warn_unreachable = true
+
+[[tool.mypy.overrides]]
+# Celery/kombu ship no type hints (no py.typed) and have no maintained official stubs.
+module = ["celery", "celery.*", "kombu", "kombu.*"]
+ignore_missing_imports = true
+
+[[tool.mypy.overrides]]
+# testcontainers ships no py.typed; used only in test fixtures.
+module = ["testcontainers.*"]
+ignore_missing_imports = true
+
+[[tool.mypy.overrides]]
+# Twilio's official SDK has type hints but does not ship the py.typed marker.
+module = ["twilio.*"]
+ignore_missing_imports = true
+
+[[tool.mypy.overrides]]
+# boto3/botocore ship no py.typed; their clients are generated at runtime.
+module = ["boto3", "boto3.*", "botocore", "botocore.*"]
+ignore_missing_imports = true
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = ["integration: requires Docker (testcontainers)"]
+# Coverage is deliberately NOT in addopts: the threshold below only makes sense for the full
+# suite, and `pytest -m "not integration"` would fail it for the wrong reason. Pass --cov
+# explicitly (`make test`, and the CI test step) to measure and enforce.
+addopts = "-q"
+
+[tool.coverage.run]
+source = ["src/sms"]
+# Branch coverage, not just line: an `if` whose false path is never taken is a real gap.
+branch = true
+
+[tool.coverage.report]
+show_missing = true
+# A ratchet, not an aspiration. The full suite measures ~91%, so a drop below this floor is a
+# regression worth investigating rather than a target to grow into. Raise it as coverage rises;
+# do not lower it to make a build pass.
+#
+# What sits below the line today, and why it is visible rather than excluded: the Celery task
+# layer (`worker/tasks.py`) and the two process entrypoints have no direct tests, and
+# `twilio/provider.py` cannot cover its happy path because no test touches the network (D-019).
+# Excluding them would inflate the number and hide exactly the gaps the deploy checklist tracks.
+fail_under = 90
+exclude_also = [
+  "if TYPE_CHECKING:",
+  "raise NotImplementedError",
+  "@overload",
+]
+
+[tool.importlinter]
+root_packages = ["sms"]
+include_external_packages = true
+
+[[tool.importlinter.contracts]]
+name = "domain is free of infrastructure"
+type = "forbidden"
+source_modules = ["sms.domain"]
+forbidden_modules = [
+  "fastapi", "starlette", "pydantic", "pydantic_settings", "sqlalchemy", "alembic",
+  "celery", "kombu", "redis", "twilio", "boto3", "botocore", "httpx", "structlog", "uvicorn",
+  "sms.application", "sms.adapters", "sms.config",
+]
+
+[[tool.importlinter.contracts]]
+name = "application is free of frameworks and adapters"
+type = "forbidden"
+source_modules = ["sms.application"]
+forbidden_modules = [
+  "fastapi", "starlette", "pydantic", "pydantic_settings", "sqlalchemy", "alembic",
+  "celery", "kombu", "redis", "twilio", "boto3", "botocore", "httpx", "uvicorn",
+  "sms.adapters", "sms.config",
+]

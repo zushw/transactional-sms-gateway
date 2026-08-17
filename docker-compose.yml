@@ -1,0 +1,85 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: sms
+      POSTGRES_PASSWORD: sms
+      POSTGRES_DB: sms
+    ports:
+      - "5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U sms -d sms"]
+      interval: 2s
+      timeout: 2s
+      retries: 15
+
+  redis:
+    image: redis:7-alpine
+    ports:
+      - "6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 2s
+      timeout: 2s
+      retries: 15
+
+  api:
+    build: .
+    command:
+      - sh
+      - -c
+      - >-
+        alembic upgrade head &&
+        uvicorn --factory sms.adapters.inbound.http.app:create_app
+        --host 0.0.0.0 --port 8000
+    # Configuration comes from .env (copy it from .env.example); the environment block below
+    # only rewrites the infrastructure hosts to the compose network's service names.
+    env_file: &sms-env-file
+      - .env
+    environment: &sms-env
+      SMS_DATABASE_URL: postgresql+psycopg://sms:sms@postgres:5432/sms
+      SMS_REDIS_URL: redis://redis:6379/0
+    ports:
+      - "8000:8000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+  worker:
+    build: .
+    command: celery -A sms.adapters.inbound.worker.main worker --loglevel INFO --queues send,events
+    env_file: *sms-env-file
+    environment: *sms-env
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+  beat:
+    build: .
+    command: celery -A sms.adapters.inbound.worker.main beat --loglevel INFO -s /tmp/celerybeat-schedule
+    env_file: *sms-env-file
+    environment: *sms-env
+    depends_on:
+      redis:
+        condition: service_healthy
+
+  # AWS events consumer (delivery reports and inbound via SNS -> SQS). Only meaningful with
+  # SMS_PROVIDER=aws and the queues configured; with Twilio, events arrive by webhook on the api.
+  aws-events:
+    build: .
+    command: python -m sms.adapters.inbound.aws_events
+    env_file: *sms-env-file
+    environment: *sms-env
+    profiles: ["aws"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+volumes:
+  pgdata:

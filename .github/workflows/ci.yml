@@ -1,0 +1,42 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  # A new CVE needs no commit to become relevant, so the audit job also runs on a schedule.
+  schedule:
+    - cron: "0 6 * * 1"
+
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - name: Install dependencies
+        run: uv sync --frozen
+      - name: Format check
+        run: uv run ruff format --check .
+      - name: Lint
+        run: uv run ruff check .
+      - name: Typecheck
+        run: uv run mypy
+      - name: Architecture contracts
+        run: uv run lint-imports
+      - name: Tests
+        # --cov enforces the fail_under threshold from pyproject.toml.
+        run: uv run pytest --cov
+
+  audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - name: Install dependencies
+        run: uv sync --frozen
+      - name: Audit shipped dependencies for known CVEs
+        # Separate job on purpose: this one depends on an external advisory database, so it can
+        # go red without anything in the repository having changed. Keeping it out of `checks`
+        # means a new advisory does not mask a genuine lint or test failure.
+        run: make audit

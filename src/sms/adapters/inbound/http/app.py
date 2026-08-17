@@ -1,0 +1,49 @@
+"""FastAPI application factory.
+
+Run with ``uvicorn --factory sms.adapters.inbound.http.app:create_app``. Graceful shutdown:
+uvicorn stops accepting connections on SIGTERM, in-flight requests finish, then the lifespan
+teardown disposes the engine and closes the Redis client.
+"""
+
+from __future__ import annotations
+
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+
+from fastapi import FastAPI
+
+from sms.adapters.inbound.http.errors import register_error_handlers
+from sms.adapters.inbound.http.request_id import RequestIdMiddleware
+from sms.adapters.inbound.http.routers import consents, health, messages, twilio_webhooks
+from sms.config.composition import build_components
+from sms.config.logging import configure_logging
+from sms.config.settings import Settings, load_settings
+
+
+def create_app(settings: Settings | None = None) -> FastAPI:
+    app_settings = settings if settings is not None else load_settings()
+    configure_logging(app_settings.log_level)
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+        components = build_components(app_settings)
+        app.state.components = components
+        try:
+            yield
+        finally:
+            components.close()
+
+    app = FastAPI(
+        title="SMS Gateway",
+        description="Internal transactional SMS gateway. Destination countries are "
+        "configuration (US by default; Brazil available as one-way sending).",
+        version="0.1.0",
+        lifespan=lifespan,
+    )
+    app.add_middleware(RequestIdMiddleware)
+    register_error_handlers(app)
+    app.include_router(health.router)
+    app.include_router(messages.router)
+    app.include_router(consents.router)
+    app.include_router(twilio_webhooks.router)
+    return app
