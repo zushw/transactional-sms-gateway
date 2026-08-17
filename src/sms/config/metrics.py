@@ -31,10 +31,16 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from types import MappingProxyType
+from typing import TYPE_CHECKING
 
 from structlog.typing import EventDict, WrappedLogger
 
 from sms.application.dispatch_message import DispatchOutcome
+
+if TYPE_CHECKING:
+    # Type-only: settings.py imports resolve_log_level from config.logging, which imports this
+    # module, so a runtime import of Settings here would close the cycle.
+    from sms.config.settings import Settings
 
 _MILLISECONDS_PER_SECOND = 1000.0
 
@@ -135,6 +141,16 @@ class MetricsConfig:
     # Injected so a test can pin the emitted timestamp exactly, as everywhere else in the
     # codebase that reads the clock.
     clock: Callable[[], datetime] = _utc_now
+
+
+def metrics_config(settings: Settings) -> MetricsConfig | None:
+    """The configuration for this process, or None when metrics are switched off."""
+    if not settings.metrics_enabled:
+        return None
+    return MetricsConfig(
+        namespace=settings.metrics_namespace,
+        provider=settings.provider,
+    )
 
 
 def _resolve_value(spec: MetricSpec, event_dict: EventDict) -> float | None:

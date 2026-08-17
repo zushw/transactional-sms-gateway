@@ -12,11 +12,12 @@ from celery import Celery
 from celery.schedules import crontab
 
 from sms.config.logging import configure_logging
+from sms.config.metrics import metrics_config
 from sms.config.settings import Settings
 
 
 def create_celery_app(settings: Settings) -> Celery:
-    configure_logging(settings.log_level)
+    configure_logging(settings.log_level, metrics=metrics_config(settings))
     celery = Celery("sms", broker=settings.redis_url)
     celery.conf.update(
         task_serializer="json",

@@ -18,6 +18,7 @@ from botocore.config import Config
 from sms.adapters.inbound.aws_events.consumer import SqsConsumerConfig, SqsEventConsumer
 from sms.config.composition import build_components
 from sms.config.logging import configure_logging
+from sms.config.metrics import metrics_config
 from sms.config.settings import Settings, load_settings
 
 _logger = structlog.get_logger(__name__)
@@ -50,7 +51,7 @@ def _build_config(settings: Settings) -> SqsConsumerConfig:
 
 def main() -> int:
     settings = load_settings()
-    configure_logging(settings.log_level)
+    configure_logging(settings.log_level, metrics=metrics_config(settings))
     config = _build_config(settings)
 
     if not settings.aws_region:

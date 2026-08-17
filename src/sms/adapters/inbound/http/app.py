@@ -17,12 +17,13 @@ from sms.adapters.inbound.http.request_id import RequestIdMiddleware
 from sms.adapters.inbound.http.routers import consents, health, messages, twilio_webhooks
 from sms.config.composition import build_components
 from sms.config.logging import configure_logging
+from sms.config.metrics import metrics_config
 from sms.config.settings import Settings, load_settings
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
     app_settings = settings if settings is not None else load_settings()
-    configure_logging(app_settings.log_level)
+    configure_logging(app_settings.log_level, metrics=metrics_config(app_settings))
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:

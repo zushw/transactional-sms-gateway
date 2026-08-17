@@ -10,6 +10,7 @@ from functools import lru_cache
 import structlog
 from structlog.typing import EventDict, WrappedLogger
 
+from sms.config.metrics import MetricsConfig, add_emf_metrics
 from sms.domain.errors import InvalidPhoneNumberError
 from sms.domain.model.phone import PhoneNumber
 
@@ -93,7 +94,12 @@ def resolve_log_level(log_level: str) -> int:
     return logging.getLevelNamesMapping().get(log_level.upper(), logging.INFO)
 
 
-def configure_logging(log_level: str) -> None:
+def configure_logging(log_level: str, *, metrics: MetricsConfig | None = None) -> None:
+    """Install the processor chain. ``metrics`` None leaves the EMF processor out entirely.
+
+    Kept taking a level string rather than Settings so the smoke scripts, which have no
+    Settings to hand, can configure logging with a literal.
+    """
     level = resolve_log_level(log_level)
 
     # Attach to the root logger so any stdlib logger inherits it, and to uvicorn's loggers
@@ -105,11 +111,19 @@ def configure_logging(log_level: str) -> None:
         if not any(isinstance(existing, MaskPiiFilter) for existing in logger.filters):
             logger.addFilter(_pii_filter)
 
+    # The EMF processor sits *before* mask_pii on purpose: it lifts values out of the event
+    # into dimensions, and anything it lifts must go through the same mask as everything else.
+    # Ordering it after would create a second, unmasked path to the log line.
+    metric_processors: list[structlog.typing.Processor] = (
+        [add_emf_metrics(metrics)] if metrics is not None else []
+    )
+
     structlog.configure(
         processors=[
             structlog.contextvars.merge_contextvars,
             structlog.processors.add_log_level,
             structlog.processors.TimeStamper(fmt="iso", utc=True),
+            *metric_processors,
             mask_pii,
             structlog.processors.format_exc_info,
             structlog.processors.JSONRenderer(),
