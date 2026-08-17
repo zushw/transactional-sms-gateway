@@ -1,0 +1,338 @@
+AWSTemplateFormatVersion: "2010-09-09"
+
+Description: >-
+  SMS Gateway — delivery-event and inbound messaging path: configuration set with its SNS
+  event destination, two topics, two queues with dead-letter queues, and the policies that
+  let each hop publish to the next. Every resource lives in us-east-1 (D-027).
+
+# Two prerequisites this template cannot express. Both fail silently if skipped.
+#
+# 1. International sending — Brazil (D-026). The UpdatePhoneNumber *API* accepts
+#    InternationalSendingEnabled, but AWS::SMSVOICE::PhoneNumber exposes no such property
+#    (verified against the CloudFormation resource schema), so it stays a CLI/console step:
+#
+#      aws pinpoint-sms-voice-v2 update-phone-number --region us-east-1 \
+#        --phone-number-id <id> --international-sending-enabled
+#
+#    Without it every send to +55 is refused by the provider while this stack looks healthy.
+#
+# 2. Sandbox limits — Support cases, not resources. A new account caps SMS spend at US$1/month
+#    and SendTextMessage at 1 RPS, which no worker parallelism survives. Request production
+#    access, TextMessageMonthlySpend and the API rate together (one case, "Add another
+#    request"), then confirm before going live:
+#
+#      aws pinpoint-sms-voice-v2 describe-spend-limits --region us-east-1
+#
+#    Forgetting this stops production on the first dollar.
+
+Parameters:
+  ConfigurationSetName:
+    Type: String
+    Default: sms-gateway
+    AllowedPattern: "^[A-Za-z0-9_-]+$"
+    Description: >-
+      Name of the configuration set. CHANGING THIS REPLACES THE RESOURCE: the name is the
+      resource's identity in CloudFormation, and the delivery-report topic policy is scoped to
+      the configuration set's ARN. A rename therefore breaks delivery silently — events simply
+      stop, with no error anywhere (deploy-checklist.md 2.3). Also set SMS_AWS_CONFIGURATION_SET
+      to the same value: a send that names no configuration set emits no event at all.
+
+  PhoneNumberId:
+    Type: String
+    Default: "*"
+    AllowedPattern: "^(\\*|[A-Za-z0-9-]+)$"
+    Description: >-
+      Id of the toll-free number whose two-way channel publishes to the inbound topic — the id
+      only, not the ARN, which is built below from this account and region. The number is
+      deliberately NOT a resource of this stack: releasing one is permanent and its registration
+      takes up to 15 business days (D-020), so no delete-stack may ever reach it. The default "*"
+      matches any number in this account and exists because the number is usually bought after
+      the first deploy; narrow it to the real id once the number exists.
+
+  QueueNamePrefix:
+    Type: String
+    Default: sms
+    AllowedPattern: "^[A-Za-z0-9_-]+$"
+    Description: >-
+      Prefix for the queue and topic names. The default produces sms-dlr and sms-inbound, the
+      names the IAM policy in deploy-checklist.md 2.4 is written against.
+
+Resources:
+  # ---------------------------------------------------------------------------------------
+  # Topics. AWS End User Messaging publishes here; the queues below subscribe.
+  # ---------------------------------------------------------------------------------------
+
+  DeliveryReportTopic:
+    Type: AWS::SNS::Topic
+    Properties:
+      TopicName: !Sub "${QueueNamePrefix}-dlr-events"
+      DisplayName: SMS delivery events
+
+  InboundTopic:
+    Type: AWS::SNS::Topic
+    Properties:
+      TopicName: !Sub "${QueueNamePrefix}-inbound-events"
+      DisplayName: SMS inbound messages
+
+  # ---------------------------------------------------------------------------------------
+  # Configuration set. Without one, AWS emits no delivery event at all — silently — and every
+  # message sits in `sent` forever. This is the single most common failure of the service.
+  # ---------------------------------------------------------------------------------------
+
+  ConfigurationSet:
+    Type: AWS::SMSVOICE::ConfigurationSet
+    Properties:
+      ConfigurationSetName: !Ref ConfigurationSetName
+      # The event destination is a property of the configuration set, not a resource of its
+      # own, so it is created and updated atomically with it.
+      EventDestinations:
+        - EventDestinationName: sns-all-text-events
+          Enabled: true
+          # WARNING: the resource schema types this as a plain array of strings with no enum,
+          # so cfn-lint cannot catch a typo here. A misspelled value is accepted at deploy time
+          # and matches nothing — the exact silent failure this stack exists to prevent. TEXT_ALL
+          # is the whole SMS event vocabulary; narrowing it would drop the events the state
+          # machine needs. Verify after deploy with `make smoke-aws`, not by reading this line.
+          MatchingEventTypes:
+            - TEXT_ALL
+          SnsDestination:
+            TopicArn: !Ref DeliveryReportTopic
+
+  # ---------------------------------------------------------------------------------------
+  # Topic policies — the most common cause of "nothing arrives" (deploy-checklist.md 2.3).
+  # Both grant the same service principal, but they condition on different ARNs because the
+  # two paths reach SNS differently.
+  # ---------------------------------------------------------------------------------------
+
+  DeliveryReportTopicPolicy:
+    Type: AWS::SNS::TopicPolicy
+    Properties:
+      Topics:
+        - !Ref DeliveryReportTopic
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: AllowEndUserMessagingToPublishDeliveryEvents
+            Effect: Allow
+            Principal:
+              Service: sms-voice.amazonaws.com
+            Action: sns:Publish
+            Resource: !Ref DeliveryReportTopic
+            Condition:
+              StringEquals:
+                # Both conditions are load-bearing. SourceAccount alone would let any
+                # configuration set in the account publish here; SourceArn alone is the
+                # confused-deputy hole the service principal pattern exists to close.
+                aws:SourceAccount: !Ref AWS::AccountId
+                aws:SourceArn: !GetAtt ConfigurationSet.Arn
+
+  InboundTopicPolicy:
+    Type: AWS::SNS::TopicPolicy
+    Properties:
+      Topics:
+        - !Ref InboundTopic
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: AllowEndUserMessagingToPublishInboundMessages
+            Effect: Allow
+            Principal:
+              Service: sms-voice.amazonaws.com
+            Action: sns:Publish
+            Resource: !Ref InboundTopic
+            Condition:
+              StringEquals:
+                aws:SourceAccount: !Ref AWS::AccountId
+              # Inbound is published by the number's TwoWayChannelArn and does NOT go through
+              # the configuration set, so conditioning on the configuration set ARN — the
+              # obvious symmetry with the policy above — would deny every inbound message.
+              # ArnLike, not ArnEquals, because PhoneNumberId defaults to the "*" wildcard.
+              ArnLike:
+                aws:SourceArn: !Sub "arn:${AWS::Partition}:sms-voice:${AWS::Region}:${AWS::AccountId}:phone-number/${PhoneNumberId}"
+
+  # ---------------------------------------------------------------------------------------
+  # Queues. The consumer deletes a message only after the use case commits (D-021), so a
+  # failure leaves the message to reappear rather than vanish.
+  # ---------------------------------------------------------------------------------------
+
+  DeliveryReportDeadLetterQueue:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: !Sub "${QueueNamePrefix}-dlr-dlq"
+      # 14 days, deliberately longer than the source queue's 4: a message only lands here after
+      # repeated failures, and the operator finds out from the alarm, not in real time. A DLQ
+      # that expires before anyone looks at it destroys the only copy of the evidence.
+      MessageRetentionPeriod: 1209600
+
+  InboundDeadLetterQueue:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: !Sub "${QueueNamePrefix}-inbound-dlq"
+      MessageRetentionPeriod: 1209600
+
+  DeliveryReportQueue:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: !Sub "${QueueNamePrefix}-dlr"
+      MessageRetentionPeriod: 345600
+      # Explicit rather than inherited from the SQS default: the consumer lowers visibility to
+      # 2s per message for the DLR/dispatch race and relies on this value for everything else.
+      # Leaving it implicit invites a console edit that no diff would show.
+      VisibilityTimeout: 30
+      RedrivePolicy:
+        deadLetterTargetArn: !GetAtt DeliveryReportDeadLetterQueue.Arn
+        # Coupled to code: SqsConsumerConfig.max_lookup_receives = 5 in
+        # src/sms/adapters/inbound/aws_events/consumer.py. A delivery report that arrives before
+        # the dispatch transaction commits is released early and redelivered, burning one receive
+        # each time; past that budget the consumer records it unmatched and deletes it. This must
+        # stay strictly above 5 or the ordinary race becomes a poison pill (D-021).
+        maxReceiveCount: 10
+
+  InboundQueue:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: !Sub "${QueueNamePrefix}-inbound"
+      MessageRetentionPeriod: 345600
+      VisibilityTimeout: 30
+      RedrivePolicy:
+        deadLetterTargetArn: !GetAtt InboundDeadLetterQueue.Arn
+        # Inbound has no lookup race, so anything reaching this DLQ is a genuine poison pill.
+        # Kept at the same budget as the delivery-report queue so one alarm threshold covers both.
+        maxReceiveCount: 10
+
+  # ---------------------------------------------------------------------------------------
+  # Queue policies. Subscribing through the console writes these automatically; created any
+  # other way the queue silently rejects its own topic (deploy-checklist.md 2.3).
+  # ---------------------------------------------------------------------------------------
+
+  DeliveryReportQueuePolicy:
+    Type: AWS::SQS::QueuePolicy
+    Properties:
+      Queues:
+        - !Ref DeliveryReportQueue
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: AllowDeliveryReportTopicToEnqueue
+            Effect: Allow
+            Principal:
+              Service: sns.amazonaws.com
+            Action: sqs:SendMessage
+            Resource: !GetAtt DeliveryReportQueue.Arn
+            Condition:
+              ArnEquals:
+                aws:SourceArn: !Ref DeliveryReportTopic
+
+  InboundQueuePolicy:
+    Type: AWS::SQS::QueuePolicy
+    Properties:
+      Queues:
+        - !Ref InboundQueue
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: AllowInboundTopicToEnqueue
+            Effect: Allow
+            Principal:
+              Service: sns.amazonaws.com
+            Action: sqs:SendMessage
+            Resource: !GetAtt InboundQueue.Arn
+            Condition:
+              ArnEquals:
+                aws:SourceArn: !Ref InboundTopic
+
+  # ---------------------------------------------------------------------------------------
+  # Subscriptions. The asymmetry below is deliberate and is the one thing to get right here.
+  # ---------------------------------------------------------------------------------------
+
+  DeliveryReportSubscription:
+    Type: AWS::SNS::Subscription
+    # The queue policy is what makes the delivery target valid; without this the subscription
+    # can be created before the queue accepts the topic.
+    DependsOn: DeliveryReportQueuePolicy
+    Properties:
+      TopicArn: !Ref DeliveryReportTopic
+      Protocol: sqs
+      Endpoint: !GetAtt DeliveryReportQueue.Arn
+      # true: the delivery event carries its own timestamp, so the SNS envelope adds nothing
+      # and only costs a parse (D-021).
+      RawMessageDelivery: true
+
+  InboundSubscription:
+    Type: AWS::SNS::Subscription
+    DependsOn: InboundQueuePolicy
+    Properties:
+      TopicArn: !Ref InboundTopic
+      Protocol: sqs
+      Endpoint: !GetAtt InboundQueue.Arn
+      # false, and NOT a copy of the line above: the inbound payload has no timestamp of its
+      # own, so the envelope's is the only ordering signal there is (D-021). The consumer
+      # handles both shapes, which is exactly why this mistake would go unnoticed.
+      RawMessageDelivery: false
+
+Outputs:
+  ConfigurationSetNameOutput:
+    Description: Value for SMS_AWS_CONFIGURATION_SET.
+    Value: !Ref ConfigurationSet
+    Export:
+      Name: !Sub "${AWS::StackName}-ConfigurationSetName"
+
+  ConfigurationSetArn:
+    Description: ARN of the configuration set — the send policy must name it, not only the number.
+    Value: !GetAtt ConfigurationSet.Arn
+    Export:
+      Name: !Sub "${AWS::StackName}-ConfigurationSetArn"
+
+  DeliveryReportQueueUrl:
+    Description: Value for SMS_AWS_DLR_QUEUE_URL.
+    Value: !Ref DeliveryReportQueue
+    Export:
+      Name: !Sub "${AWS::StackName}-DlrQueueUrl"
+
+  InboundQueueUrl:
+    Description: Value for SMS_AWS_INBOUND_QUEUE_URL.
+    Value: !Ref InboundQueue
+    Export:
+      Name: !Sub "${AWS::StackName}-InboundQueueUrl"
+
+  DeliveryReportQueueArn:
+    Value: !GetAtt DeliveryReportQueue.Arn
+    Export:
+      Name: !Sub "${AWS::StackName}-DlrQueueArn"
+
+  InboundQueueArn:
+    Value: !GetAtt InboundQueue.Arn
+    Export:
+      Name: !Sub "${AWS::StackName}-InboundQueueArn"
+
+  DeliveryReportQueueName:
+    Description: Queue name, as CloudWatch dimensions identify a queue by name rather than ARN.
+    Value: !GetAtt DeliveryReportQueue.QueueName
+    Export:
+      Name: !Sub "${AWS::StackName}-DlrQueueName"
+
+  InboundQueueName:
+    Value: !GetAtt InboundQueue.QueueName
+    Export:
+      Name: !Sub "${AWS::StackName}-InboundQueueName"
+
+  DeliveryReportDeadLetterQueueName:
+    Value: !GetAtt DeliveryReportDeadLetterQueue.QueueName
+    Export:
+      Name: !Sub "${AWS::StackName}-DlrDeadLetterQueueName"
+
+  InboundDeadLetterQueueName:
+    Value: !GetAtt InboundDeadLetterQueue.QueueName
+    Export:
+      Name: !Sub "${AWS::StackName}-InboundDeadLetterQueueName"
+
+  DeliveryReportTopicName:
+    Description: Topic name, for the silent-publish-loss alarm in observability.yaml.
+    Value: !GetAtt DeliveryReportTopic.TopicName
+    Export:
+      Name: !Sub "${AWS::StackName}-DlrTopicName"
+
+  InboundTopicName:
+    Value: !GetAtt InboundTopic.TopicName
+    Export:
+      Name: !Sub "${AWS::StackName}-InboundTopicName"
