@@ -1,0 +1,483 @@
+AWSTemplateFormatVersion: "2010-09-09"
+
+Description: >-
+  SMS Gateway — the on-call topic and the alarms of deploy-checklist.md 6.2 and 6.3. The seven
+  application alarms read the EMF metrics the processes emit on stdout (D-028); the AWS-native
+  ones read metrics no application code can produce. Deploy after events.yaml, whose exports
+  this stack imports.
+
+# The application metrics only exist once the EMF lines reach CloudWatch Logs: extraction
+# happens at ingestion, so a log pipeline that does not deliver them yields no metrics and no
+# error. Confirm the namespace appears under CloudWatch -> Metrics after the first send before
+# trusting any alarm below (deploy-checklist.md 6.1).
+#
+# Metric names are a contract with src/sms/config/metrics.py, and tests/unit/test_metrics.py
+# pins the five the checklist alarms on. A name changed on one side only produces an alarm that
+# is permanently in INSUFFICIENT_DATA — which looks the same as "quiet" on a dashboard.
+
+Parameters:
+  EventsStackName:
+    Type: String
+    Default: sms-events
+    Description: >-
+      Name of the deployed events.yaml stack. Queue and topic names come from its exports rather
+      than being retyped here: a CloudWatch dimension that does not match an existing metric
+      raises nothing, so a typo would produce a permanently silent alarm.
+
+  MetricsNamespace:
+    Type: String
+    Default: SmsGateway
+    Description: Must equal SMS_METRICS_NAMESPACE in the application's environment.
+
+  ProviderDimension:
+    Type: String
+    Default: aws
+    AllowedValues: [aws, twilio, fake]
+    Description: >-
+      Must equal SMS_PROVIDER. Every message-path metric carries it, so that an alarm can be
+      scoped to one provider and a provider switch reads as a break in the series rather than a
+      silent continuation.
+
+  OnCallEmail:
+    Type: String
+    Default: ""
+    Description: >-
+      Optional email subscribed to the on-call topic. AWS sends a confirmation link that a human
+      must click — until then the topic has no subscriber and every alarm below notifies nobody.
+      Leave empty to wire the topic to an existing paging integration instead.
+
+  AcceptanceRouteTemplate:
+    Type: String
+    Default: /v1/messages
+    Description: >-
+      Route template watched by the latency alarm. A template, never a request path: the path of
+      DELETE /v1/consents/{phone_number} carries the recipient's number (D-028).
+
+  AcceptanceLatencyThresholdMs:
+    Type: Number
+    Default: 200
+    Description: The p95 design.md claims for the acceptance path.
+
+  PermanentFailureRatioThreshold:
+    Type: Number
+    Default: 0.2
+    MinValue: 0
+    MaxValue: 1
+    Description: Share of dispatches ending failed_permanent that counts as abnormal.
+
+  PermanentFailureMinimumVolume:
+    Type: Number
+    Default: 20
+    MinValue: 1
+    Description: >-
+      Dispatches required in the window before the ratio above means anything. Without this
+      guard one failure in three sends is a 33% failure rate and pages someone at night.
+
+  StuckQueueAgeSeconds:
+    Type: Number
+    Default: 300
+    Description: >-
+      Age of the oldest message that means the consumer stopped draining. Queue *depth* is
+      deliberately not a second alarm: with a healthy long-polling consumer depth is near zero
+      and a backlog shows up here first, as depth-that-persists.
+
+Conditions:
+  HasOnCallEmail: !Not [!Equals [!Ref OnCallEmail, ""]]
+
+Resources:
+  # ---------------------------------------------------------------------------------------
+  # Where an alarm goes. Separate from the event topics on purpose: those carry traffic, this
+  # one carries incidents, and subscribing a human to the wrong one is a bad afternoon.
+  # ---------------------------------------------------------------------------------------
+
+  OnCallTopic:
+    Type: AWS::SNS::Topic
+    Properties:
+      TopicName: !Sub "${AWS::StackName}-oncall"
+      DisplayName: SMS gateway alarms
+
+  OnCallTopicPolicy:
+    Type: AWS::SNS::TopicPolicy
+    Properties:
+      Topics:
+        - !Ref OnCallTopic
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: AllowCloudWatchAlarmsToPublish
+            Effect: Allow
+            Principal:
+              Service: cloudwatch.amazonaws.com
+            Action: sns:Publish
+            Resource: !Ref OnCallTopic
+            Condition:
+              StringEquals:
+                aws:SourceAccount: !Ref AWS::AccountId
+
+  OnCallEmailSubscription:
+    Type: AWS::SNS::Subscription
+    Condition: HasOnCallEmail
+    Properties:
+      TopicArn: !Ref OnCallTopic
+      Protocol: email
+      Endpoint: !Ref OnCallEmail
+
+  # ---------------------------------------------------------------------------------------
+  # 6.2 — the seven application alarms. Sum throughout; the missing-data treatment is the part
+  # that differs and the part that is easy to get wrong.
+  # ---------------------------------------------------------------------------------------
+
+  # Alarm 1. Stuck in `sending` and never resent by design (D-006), so this metric is the only
+  # way anyone learns there is something to reconcile with the provider by hand.
+  MessagesRequiringReconciliationAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub "${AWS::StackName}-message-needs-reconciliation"
+      AlarmDescription: >-
+        A message is stuck in `sending` with no SID. The crash guard never resends it: ask the
+        provider whether it actually went out before resending by hand. The provider dimension
+        says which one to ask.
+      Namespace: !Ref MetricsNamespace
+      MetricName: MessagesRequiringReconciliation
+      Dimensions:
+        - Name: provider
+          Value: !Ref ProviderDimension
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      Threshold: 1
+      TreatMissingData: notBreaching
+      AlarmActions:
+        - !Ref OnCallTopic
+
+  # Alarm 2. Past the lookup budget, so this is not the ordinary dispatch race (which the
+  # consumer absorbs): either a report for a message we never sent, or a SID that never persisted.
+  StatusEventsUnmatchedAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub "${AWS::StackName}-delivery-report-matched-nothing"
+      AlarmDescription: >-
+        A delivery report matched no message even after the lookup budget (D-021).
+      Namespace: !Ref MetricsNamespace
+      MetricName: StatusEventsUnmatched
+      Dimensions:
+        - Name: provider
+          Value: !Ref ProviderDimension
+      Statistic: Sum
+      Period: 900
+      EvaluationPeriods: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      Threshold: 1
+      TreatMissingData: notBreaching
+      AlarmActions:
+        - !Ref OnCallTopic
+
+  # Alarm 3. A ratio, not a count: the same absolute number of permanent failures means
+  # different things at different volumes.
+  PermanentFailureRatioAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub "${AWS::StackName}-permanent-failures-above-normal"
+      AlarmDescription: >-
+        Permanent dispatch failures are an abnormal share of all dispatches. Below the minimum
+        volume the ratio is reported as zero rather than as a spike.
+      EvaluationPeriods: 1
+      ComparisonOperator: GreaterThanThreshold
+      Threshold: !Ref PermanentFailureRatioThreshold
+      TreatMissingData: notBreaching
+      AlarmActions:
+        - !Ref OnCallTopic
+      Metrics:
+        - Id: permanent
+          ReturnData: false
+          MetricStat:
+            Metric:
+              Namespace: !Ref MetricsNamespace
+              MetricName: DispatchOutcomes
+              Dimensions:
+                - Name: outcome
+                  Value: failed_permanent
+                - Name: provider
+                  Value: !Ref ProviderDimension
+            Period: 900
+            Stat: Sum
+        # SEARCH rather than a hand-listed sum of the eight outcomes: the denominator must not
+        # need editing when a new DispatchOutcome lands. A hard-coded list would quietly shrink
+        # the denominator and inflate the ratio — an alarm that grows more sensitive as the code
+        # changes, in the direction nobody would notice.
+        - Id: total
+          ReturnData: false
+          Expression: !Sub >-
+            SUM(SEARCH('{${MetricsNamespace},outcome,provider} MetricName="DispatchOutcomes"
+            provider="${ProviderDimension}"', 'Sum', 900))
+        # FILL on the numerator only: no permanent failures is a real zero, while no dispatches
+        # at all must stay missing so the alarm reports INSUFFICIENT_DATA instead of a healthy 0.
+        - Id: ratio
+          ReturnData: true
+          Expression: !Sub >-
+            IF(total >= ${PermanentFailureMinimumVolume}, FILL(permanent, 0) / total, 0)
+
+  # Alarm 4. Retrying is useless until a human raises the quota (D-022), and every send is
+  # failing while this is true.
+  QuotaExhaustedAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub "${AWS::StackName}-monthly-spend-limit-reached"
+      AlarmDescription: >-
+        The AWS monthly SMS spend limit is exhausted. Raise TextMessageMonthlySpend; no amount of
+        retrying will move a message until then.
+      Namespace: !Ref MetricsNamespace
+      MetricName: AwsQuotaExhausted
+      Dimensions:
+        - Name: provider
+          Value: !Ref ProviderDimension
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      Threshold: 1
+      TreatMissingData: notBreaching
+      AlarmActions:
+        - !Ref OnCallTopic
+
+  # Alarm 5. The one alarm here whose signal is an absence.
+  DeadBeatAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub "${AWS::StackName}-dead-beat"
+      AlarmDescription: >-
+        The maintenance sweep has not reported in 15 minutes, so the beat is gone — and with it
+        the release of `held` messages and the daily retention purge.
+      Namespace: !Ref MetricsNamespace
+      MetricName: SweepRuns
+      Dimensions:
+        - Name: provider
+          Value: !Ref ProviderDimension
+      Statistic: Sum
+      # The sweep runs every 5 minutes and reports itself even when it finds nothing (D-028),
+      # so an empty 15-minute window is three consecutive silences, not an idle gateway.
+      Period: 900
+      EvaluationPeriods: 1
+      ComparisonOperator: LessThanThreshold
+      Threshold: 1
+      # `breaching` is the entire point of this alarm and the only place in this file where the
+      # treatment is not notBreaching. A dead beat emits nothing at all, so `notBreaching` — and
+      # equally CloudWatch's `missing` default — would disable this alarm exactly when it fires.
+      # Verify it by inducing it (stop the beat) before trusting it: a missing-data treatment
+      # that was never exercised is a guess.
+      TreatMissingData: breaching
+      AlarmActions:
+        - !Ref OnCallTopic
+
+  # Alarm 6. A code change waiting to be made, not a transient.
+  UnmappedStatusVocabularyAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub "${AWS::StackName}-unmapped-event-vocabulary"
+      AlarmDescription: >-
+        A messageStatus outside the 18 documented values arrived. D-021 refuses to promote a
+        status it has not classified, so these events move nothing until the mapping is extended.
+      Namespace: !Ref MetricsNamespace
+      MetricName: AwsStatusUnmapped
+      Dimensions:
+        - Name: provider
+          Value: !Ref ProviderDimension
+      Statistic: Sum
+      Period: 3600
+      EvaluationPeriods: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      Threshold: 1
+      TreatMissingData: notBreaching
+      AlarmActions:
+        - !Ref OnCallTopic
+
+  # Alarm 7. The first measurement of the p95 design.md has always claimed.
+  AcceptanceLatencyAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub "${AWS::StackName}-acceptance-latency"
+      AlarmDescription: >-
+        The acceptance path's p95 is above the latency design.md claims. The path is synchronous
+        and does no provider call, so this is the database, Redis or the queue put.
+      Namespace: !Ref MetricsNamespace
+      MetricName: HttpRequestDuration
+      # No provider dimension here, unlike every alarm above: an HTTP series has nothing to do
+      # with the SMS provider and would fragment on a switch for no diagnostic gain (D-028).
+      Dimensions:
+        - Name: route
+          Value: !Ref AcceptanceRouteTemplate
+      # A percentile, so ExtendedStatistic rather than Statistic — the two are mutually
+      # exclusive, and an average would hide exactly the tail this alarm is about.
+      ExtendedStatistic: p95
+      Period: 300
+      EvaluationPeriods: 1
+      ComparisonOperator: GreaterThanThreshold
+      Threshold: !Ref AcceptanceLatencyThresholdMs
+      TreatMissingData: notBreaching
+      AlarmActions:
+        - !Ref OnCallTopic
+
+  # ---------------------------------------------------------------------------------------
+  # 6.3 — AWS's own metrics. No application code can emit these.
+  # ---------------------------------------------------------------------------------------
+
+  DeliveryReportQueueStalledAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub "${AWS::StackName}-dlr-queue-stalled"
+      AlarmDescription: >-
+        Delivery reports are arriving but nothing is draining them: the events consumer is down,
+        wedged, or lacks permission on the queue.
+      Namespace: AWS/SQS
+      MetricName: ApproximateAgeOfOldestMessage
+      Dimensions:
+        - Name: QueueName
+          Value: !ImportValue
+            Fn::Sub: "${EventsStackName}-DlrQueueName"
+      # Maximum, not Average: one old message is the signal, and an average over a busy queue
+      # dilutes it away.
+      Statistic: Maximum
+      Period: 300
+      EvaluationPeriods: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      Threshold: !Ref StuckQueueAgeSeconds
+      TreatMissingData: notBreaching
+      AlarmActions:
+        - !Ref OnCallTopic
+
+  InboundQueueStalledAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub "${AWS::StackName}-inbound-queue-stalled"
+      AlarmDescription: >-
+        Inbound messages are not being drained. STOP keywords ride this queue, so a stall here
+        delays revocations that are a compliance obligation, not just a feature.
+      Namespace: AWS/SQS
+      MetricName: ApproximateAgeOfOldestMessage
+      Dimensions:
+        - Name: QueueName
+          Value: !ImportValue
+            Fn::Sub: "${EventsStackName}-InboundQueueName"
+      Statistic: Maximum
+      Period: 300
+      EvaluationPeriods: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      Threshold: !Ref StuckQueueAgeSeconds
+      TreatMissingData: notBreaching
+      AlarmActions:
+        - !Ref OnCallTopic
+
+  # A non-empty DLQ is an alert, not a metric to look at later: the consumer only gives up after
+  # repeated failures, and the ordinary DLR/dispatch race is designed never to reach here.
+  DeliveryReportDeadLetterQueueAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub "${AWS::StackName}-dlr-dead-letter-queue-not-empty"
+      AlarmDescription: >-
+        A delivery report reached the dead-letter queue. Anything here is a genuine poison pill;
+        the payload is the evidence and the DLQ keeps it for 14 days.
+      Namespace: AWS/SQS
+      MetricName: ApproximateNumberOfMessagesVisible
+      Dimensions:
+        - Name: QueueName
+          Value: !ImportValue
+            Fn::Sub: "${EventsStackName}-DlrDeadLetterQueueName"
+      Statistic: Maximum
+      Period: 300
+      EvaluationPeriods: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      Threshold: 1
+      TreatMissingData: notBreaching
+      AlarmActions:
+        - !Ref OnCallTopic
+
+  InboundDeadLetterQueueAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub "${AWS::StackName}-inbound-dead-letter-queue-not-empty"
+      AlarmDescription: An inbound message reached the dead-letter queue.
+      Namespace: AWS/SQS
+      MetricName: ApproximateNumberOfMessagesVisible
+      Dimensions:
+        - Name: QueueName
+          Value: !ImportValue
+            Fn::Sub: "${EventsStackName}-InboundDeadLetterQueueName"
+      Statistic: Maximum
+      Period: 300
+      EvaluationPeriods: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      Threshold: 1
+      TreatMissingData: notBreaching
+      AlarmActions:
+        - !Ref OnCallTopic
+
+  # Silent publish loss: a recreated configuration set, a broken topic policy or a KMS key the
+  # service cannot use all discard events with no error anywhere. Empty queues raise nothing on
+  # their own, so this is the only detection there is.
+  #
+  # It has to be gated on traffic, because "no publishes" is normal on an idle gateway and an
+  # alarm that pages on quiet nights gets muted, which detects nothing at all. The gate is the
+  # application's own count of successful sends: sends happened, events did not.
+  #
+  # There is no equivalent for the inbound topic and deliberately no alarm for it: inbound
+  # arrival is not predictable from anything we emit, so silence there is indistinguishable from
+  # nobody having replied. The stalled-queue alarm above is what covers that path.
+  SilentPublishLossAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub "${AWS::StackName}-delivery-events-not-published"
+      AlarmDescription: >-
+        Messages were sent but the configuration set published no delivery event. Check that the
+        configuration set still exists under the name the application sends, that its event
+        destination points at this topic, and that the topic policy still names its ARN.
+      EvaluationPeriods: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      Threshold: 1
+      TreatMissingData: notBreaching
+      AlarmActions:
+        - !Ref OnCallTopic
+      Metrics:
+        - Id: sent
+          ReturnData: false
+          MetricStat:
+            Metric:
+              Namespace: !Ref MetricsNamespace
+              MetricName: DispatchOutcomes
+              Dimensions:
+                - Name: outcome
+                  Value: sent
+                - Name: provider
+                  Value: !Ref ProviderDimension
+            Period: 900
+            Stat: Sum
+        - Id: published
+          ReturnData: false
+          MetricStat:
+            Metric:
+              Namespace: AWS/SNS
+              MetricName: NumberOfMessagesPublished
+              Dimensions:
+                - Name: TopicName
+                  Value: !ImportValue
+                    Fn::Sub: "${EventsStackName}-DlrTopicName"
+            Period: 900
+            Stat: Sum
+        # `FILL(published, 0)` alone would not do it: SNS emits no datapoint whatsoever when a
+        # topic publishes nothing, and FILL cannot fill a series that is entirely empty — the
+        # expression would evaluate to nothing and the alarm would sit in INSUFFICIENT_DATA
+        # forever, which is precisely the failure it exists to catch. Adding `0 * sent` borrows
+        # the timestamps of a series that does have datapoints, so the zero is real.
+        - Id: publishedOrZero
+          ReturnData: false
+          Expression: SUM([FILL(published, 0), 0 * sent])
+        - Id: lost
+          ReturnData: true
+          Expression: IF(sent > 0 AND publishedOrZero < 1, 1, 0)
+
+Outputs:
+  OnCallTopicArn:
+    Description: Topic every alarm above notifies. Subscribe a human or a paging integration.
+    Value: !Ref OnCallTopic
+    Export:
+      Name: !Sub "${AWS::StackName}-OnCallTopicArn"
