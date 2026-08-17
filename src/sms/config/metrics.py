@@ -124,6 +124,24 @@ METRIC_SPECS: Mapping[str, tuple[MetricSpec, ...]] = MappingProxyType(
         # sits in 'sent' until the 72-hour UNKNOWN arrives; this rising with no matching
         # StatusEventsApplied says so on the first real send instead of three days later (D-021).
         "status_event_not_terminal": (MetricSpec("StatusEventsNotTerminal"),),
+        # The acceptance path's latency: design.md claims a p95 under 200ms and nothing measured
+        # it until now. Dimensioned by route *template* — adapters/inbound/http/metrics.py has
+        # the reason a raw path may never be a dimension. No provider dimension: an HTTP series
+        # has nothing to do with the SMS provider and would only fragment on a switch.
+        "http_request_completed": (
+            MetricSpec(
+                "HttpRequests",
+                dimension_fields=("route", "status"),
+                include_provider=False,
+            ),
+            MetricSpec(
+                "HttpRequestDuration",
+                unit="Milliseconds",
+                value_field="duration_ms",
+                dimension_fields=("route",),
+                include_provider=False,
+            ),
+        ),
     }
 )
 
