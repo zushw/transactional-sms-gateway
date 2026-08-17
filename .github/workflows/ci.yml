@@ -2,7 +2,7 @@ name: ci
 
 on:
   push:
-    branches: [main]
+    branches: [master]
   pull_request:
   # A new CVE needs no commit to become relevant, so the audit job also runs on a schedule.
   schedule:
