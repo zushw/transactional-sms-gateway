@@ -128,6 +128,22 @@ Repeating the POST with the same `Idempotency-Key` and the same payload returns 
 original result (no new send); a different payload returns `409`. Opt-out:
 `DELETE /v1/consents/{phone}` — revokes immediately and cancels pending messages.
 
+`POST /v1/consents` also takes three optional fields recording **who** consented, as opposed to
+which service reported it — `subject_ref` (an identifier in the caller's own namespace, opaque
+here), `subject_ip` and `subject_user_agent` (D-030 — the consent trail records who consented, in
+three opaque columns). Omit them when there is no subject to name; consent granted by an SMS
+keyword has none. Two limits worth knowing before integrating: `subject_ip` holds **one** address
+and rejects an `X-Forwarded-For` chain, and an over-long value is answered with `400`
+`validation_error` rather than being truncated.
+
+```bash
+curl -s -X POST http://localhost:8000/v1/consents \
+  -H "X-API-Key: dev-key" -H "Content-Type: application/json" \
+  -d '{"phone_number": "+14155552671", "consent_text": "I agree to receive OTP codes",
+       "subject_ref": "user:12345", "subject_ip": "203.0.113.7",
+       "subject_user_agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"}'
+```
+
 ## Migrations
 
 ```bash
