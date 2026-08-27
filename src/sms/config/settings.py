@@ -21,6 +21,13 @@ from sms.domain.model.quiet_hours import QuietHoursPolicy
 MAX_CODE_LENGTH = 10
 MAX_EXPIRY_MINUTES = 1440
 
+# Service names this gateway reserves for itself and never issues to a caller. `requester` is not
+# only recorded: the dispatcher reads it, so the namespace it reads from has to be closed at the
+# boot rather than trusted at the keyboard. Pinned against the constant it protects by
+# tests/unit/test_settings.py, so renaming that constant out of this prefix fails a test instead
+# of quietly reopening the hole.
+RESERVED_REQUESTER_PREFIX = "system:"
+
 
 class QuietHoursSetting(BaseModel):
     """Override for one country's sending window. ``blocked_weekdays`` uses
@@ -46,7 +53,13 @@ class QuietHoursSetting(BaseModel):
 
 
 class Settings(BaseSettings):
-    model_config = SettingsConfigDict(env_prefix="SMS_", env_file=".env", extra="ignore")
+    # hide_input_in_errors: pydantic otherwise appends the offending input to every validation
+    # error, and for a BaseSettings the input is the whole settings dict — so any boot refusal
+    # printed the Twilio auth token and the database password to stdout, which is collected.
+    # Nothing is lost by hiding it: every validator below names the variable it rejected.
+    model_config = SettingsConfigDict(
+        env_prefix="SMS_", env_file=".env", extra="ignore", hide_input_in_errors=True
+    )
 
     database_url: str
     redis_url: str
@@ -152,6 +165,57 @@ class Settings(BaseSettings):
     # fields on lines that were already being written.
     metrics_enabled: bool = True
     metrics_namespace: str = "SmsGateway"
+
+    @model_validator(mode="after")
+    def _validate_api_keys(self) -> Self:
+        """Refuse to boot on a key map that would authenticate the wrong caller.
+
+        Three failures, all silent, all reachable by an ordinary operational mistake.
+
+        An **empty value authenticates a request carrying no header at all**:
+        ``secrets.compare_digest(b"", b"")`` is true, and the header defaults to ``""``. A
+        secret-manager reference that resolved to nothing therefore opens every route
+        anonymously — while `messages.requester` keeps naming the service that was supposed to
+        hold the key, so the trail reads like legitimate traffic.
+
+        A service name under ``system:`` is **privilege escalation, not a label**. The
+        dispatcher reads `messages.requester` to exempt its own keyword auto-replies from the
+        consent re-check and from the opt-out revocation (D-025 — a permanent opt-out error
+        from the provider records the revocation in the trail). A key issued under that name
+        would send past a revocation that landed while the message was held, and would leave the
+        opt-out undetected; in Brazil that provider error is the only detector there is.
+
+        **Two services sharing one key value** makes attribution a coin toss: `authenticate`
+        compares against every entry without an early exit and keeps the last match, so which
+        name reaches `requester` follows dict order. D-033 (API keys carry no scope, and that is
+        an accepted risk while every caller is trusted) rests on the name being the only
+        attribution there is, which makes uniqueness a rule and not advice.
+        """
+        if not self.api_keys:
+            raise ValueError("SMS_API_KEYS must map at least one service name to a key")
+        seen: dict[str, str] = {}
+        for service, key in self.api_keys.items():
+            if not key.strip():
+                raise ValueError(
+                    f"SMS_API_KEYS[{service!r}] is empty, which authenticates a request that "
+                    "sends no X-API-Key header at all. An unresolved secret reference looks "
+                    "exactly like this."
+                )
+            if service.startswith(RESERVED_REQUESTER_PREFIX):
+                raise ValueError(
+                    f"SMS_API_KEYS[{service!r}] uses the reserved {RESERVED_REQUESTER_PREFIX!r} "
+                    "prefix. The dispatcher reads `requester` to exempt its own auto-replies "
+                    "from the consent re-check and the opt-out revocation, so a caller under "
+                    "that name would send past a revocation."
+                )
+            if key in seen:
+                raise ValueError(
+                    f"SMS_API_KEYS[{service!r}] repeats the key of {seen[key]!r}. The service "
+                    "name is the only attribution `messages.requester` has, and a shared value "
+                    "makes which name it records depend on dict order."
+                )
+            seen[key] = service
+        return self
 
     @model_validator(mode="after")
     def _validate_from_numbers(self) -> Self:
