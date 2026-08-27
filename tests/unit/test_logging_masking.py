@@ -87,3 +87,39 @@ class TestStdlibFilter:
         record = _record("%s took %d ms", ("dispatch", 12))
         MaskPiiFilter().filter(record)
         assert record.getMessage() == "dispatch took 12 ms"
+
+
+class TestConsentLookupPath:
+    """GET /v1/consents/{phone} puts the number in the path like the DELETE does, and adds a
+    query string the DELETE never had. A pattern anchored to the end of the value would stop
+    matching the moment `?include_trail=true` follows the number."""
+
+    def test_masks_the_number_when_a_query_string_follows_it(self) -> None:
+        record = _record(
+            '%s - "%s %s HTTP/%s" %d %s',
+            (
+                "172.22.0.1:53044",
+                "GET",
+                "/v1/consents/%2B14155552671?include_trail=true",
+                "1.1",
+                200,
+                "OK",
+            ),
+        )
+        assert MaskPiiFilter().filter(record) is True
+        rendered = record.getMessage()
+        assert "14155552671" not in rendered
+        assert "+1******2671" in rendered
+        # The query string itself has to survive: masking must not eat the rest of the line.
+        assert "include_trail=true" in rendered
+
+    def test_masks_the_number_in_a_structlog_event_carrying_the_query(self) -> None:
+        masked = mask_pii(None, "info", {"path": "/v1/consents/%2B14155552671?include_trail=true"})
+        assert masked == {"path": "/v1/consents/+1******2671?include_trail=true"}
+
+    def test_the_route_template_carries_no_number_to_mask(self) -> None:
+        # The metrics middleware dimensions by route *template*, which is what keeps the number
+        # out of a metric dimension entirely rather than relying on the mask to remove it.
+        assert mask_pii(None, "info", {"route": "/v1/consents/{phone_number}"}) == {
+            "route": "/v1/consents/{phone_number}"
+        }
