@@ -4,10 +4,16 @@ immediate effect (including canceling held messages), and re-grant."""
 import uuid
 from typing import Any
 
+import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy import select
+from sqlalchemy.orm import Session, sessionmaker
 
+import sms.application.register_consent as register_consent_module
+from sms.adapters.outbound.persistence.models import ConsentEventRow
 from tests.integration.conftest import TEST_API_KEY
 from tests.integration.test_send_endpoint import closed_window_zone, post_message
+from tests.unit.helpers import capture_module_events
 
 
 def grant(client: TestClient, phone: str) -> Any:
@@ -98,3 +104,77 @@ class TestRevocationCancelsPending:
         ).json()
         assert message["status"] == "canceled"
         assert message["finalized_at"] is not None
+
+
+class TestConsentSubject:
+    """Who consented, alongside which service reported it (migration 0004)."""
+
+    def _grant_with_subject(self, client: TestClient, phone: str, **overrides: Any) -> Any:
+        body: dict[str, Any] = {
+            "phone_number": phone,
+            "consent_text": "I agree to receive OTP codes",
+            "subject_ref": "user:12345",
+            "subject_ip": "203.0.113.7",
+            "subject_user_agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)",
+        }
+        body.update(overrides)
+        return client.post("/v1/consents", json=body, headers={"X-API-Key": TEST_API_KEY})
+
+    def test_subject_is_accepted_and_persisted(
+        self, client: TestClient, session_factory: sessionmaker[Session]
+    ) -> None:
+        # Before 0004 these three fields hit extra="forbid" and the whole request came back 422,
+        # which would have failed a caller's very first consent registration.
+        response = self._grant_with_subject(client, "+14155552690")
+        assert response.status_code == 201
+
+        with session_factory() as session:
+            row = session.scalars(
+                select(ConsentEventRow).where(ConsentEventRow.phone_number == "+14155552690")
+            ).one()
+            assert row.subject_ref == "user:12345"
+            assert row.subject_ip == "203.0.113.7"
+            assert row.subject_user_agent == "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"
+
+    def test_grant_without_a_subject_is_still_accepted(
+        self, client: TestClient, session_factory: sessionmaker[Session]
+    ) -> None:
+        assert grant(client, "+14155552691").status_code == 201
+
+        with session_factory() as session:
+            row = session.scalars(
+                select(ConsentEventRow).where(ConsentEventRow.phone_number == "+14155552691")
+            ).one()
+            assert (row.subject_ref, row.subject_ip, row.subject_user_agent) == (None, None, None)
+
+    def test_a_forwarded_for_chain_is_rejected_rather_than_truncated(
+        self, client: TestClient
+    ) -> None:
+        # 45 characters is one IPv6 address. A caller passing the whole X-Forwarded-For chain
+        # gets told, instead of having the origin silently cut to something that is not an
+        # address at all.
+        chain = ", ".join(["203.0.113.7", "198.51.100.4", "192.0.2.11", "203.0.113.200"])
+        assert len(chain) > 45
+        response = self._grant_with_subject(client, "+14155552692", subject_ip=chain)
+        # 400, not 422: this repo maps every request-validation failure to the single error
+        # contract with code "validation_error".
+        assert response.status_code == 400
+        assert response.json()["code"] == "validation_error"
+        # And the rejected value does not come back — the handler excludes "input" from the
+        # error payload, which is what keeps an address out of the caller's own logs.
+        assert chain not in response.text
+
+    def test_the_subject_never_reaches_the_log(
+        self, client: TestClient, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # The masking processor knows how to mask an E.164 number and nothing else, so an IP or
+        # a user-agent reaching a log line would be there in clear.
+        logs = capture_module_events(monkeypatch, register_consent_module)
+        assert self._grant_with_subject(client, "+14155552693").status_code == 201
+
+        granted = [line for line in logs if line.get("event") == "consent_granted"]
+        assert len(granted) == 1
+        rendered = repr(granted[0])
+        assert "203.0.113.7" not in rendered
+        assert "Mozilla" not in rendered
+        assert "user:12345" not in rendered

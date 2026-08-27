@@ -21,6 +21,9 @@ class RegisterConsentRequest(BaseModel):
                 {
                     "phone_number": "+14155552671",
                     "consent_text": "I agree to receive account verification codes by SMS.",
+                    "subject_ref": "user:12345",
+                    "subject_ip": "203.0.113.7",
+                    "subject_user_agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)",
                 }
             ]
         },
@@ -30,6 +33,29 @@ class RegisterConsentRequest(BaseModel):
     consent_text: str = Field(
         min_length=1,
         description="Exact text shown to the end user at opt-in (kept for audit)",
+    )
+    # Opaque to this gateway: stored and returned, never parsed. That is what lets it serve
+    # several callers without adopting any one of their identity models.
+    subject_ref: str | None = Field(
+        default=None,
+        max_length=128,
+        description="Who consented, in the caller's own namespace (e.g. `user:12345`). "
+        "Opaque here. Omit it when there is no subject to name — consent granted by an SMS "
+        "keyword has none.",
+    )
+    subject_ip: str | None = Field(
+        default=None,
+        max_length=45,
+        description="Address the acceptance came from. **One** address, not an "
+        "`X-Forwarded-For` chain: the limit is the longest textual IPv6 form, so a chain is "
+        "rejected. Send the resolved client address.",
+    )
+    subject_user_agent: str | None = Field(
+        default=None,
+        max_length=512,
+        description="User-agent of the browser that displayed the checkbox. Stored whole; "
+        "the limit exists so a caller is told it sent too much rather than having the value "
+        "silently cut.",
     )
 
 
@@ -68,6 +94,9 @@ def register_consent(
         phone=payload.phone_number,
         consent_text=payload.consent_text,
         actor=requester,
+        subject_ref=payload.subject_ref,
+        subject_ip=payload.subject_ip,
+        subject_user_agent=payload.subject_user_agent,
     )
     return ConsentResponse(
         phone_number=event.phone_number.value,
