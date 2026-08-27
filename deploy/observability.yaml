@@ -151,6 +151,35 @@ Resources:
       AlarmActions:
         - !Ref OnCallTopic
 
+  # Alarm 1b. The verification ceiling could not be counted, so the route refused instead of
+  # sending unmetered (D-032). This alarm is not optional decoration: failing closed was chosen
+  # over an in-memory fallback precisely because the closure would be visible, and that argument
+  # is only true while this exists. Anything above zero means phone registration is down — and
+  # the cause is Redis, not this gateway.
+  VerificationsUnavailableAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub "${AWS::StackName}-verification-ceiling-uncountable"
+      AlarmDescription: >-
+        POST /v1/verifications is refusing every request because the per-destination ceiling
+        cannot be counted. Registration by phone is stopped, not degraded. Check Redis
+        reachability from the API process; the gateway recovers on its own once it answers.
+      Namespace: !Ref MetricsNamespace
+      MetricName: VerificationsUnavailable
+      Dimensions:
+        - Name: provider
+          Value: !Ref ProviderDimension
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      Threshold: 1
+      # notBreaching, unlike the dead-beat alarm: no data here means no one asked for a code in
+      # five minutes, which is an ordinary quiet night rather than a failure.
+      TreatMissingData: notBreaching
+      AlarmActions:
+        - !Ref OnCallTopic
+
   # Alarm 2. Past the lookup budget, so this is not the ordinary dispatch race (which the
   # consumer absorbs): either a report for a message we never sent, or a SID that never persisted.
   StatusEventsUnmatchedAlarm:
