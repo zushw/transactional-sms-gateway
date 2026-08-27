@@ -15,7 +15,13 @@ from fastapi import FastAPI
 from sms.adapters.inbound.http.errors import register_error_handlers
 from sms.adapters.inbound.http.metrics import MetricsMiddleware
 from sms.adapters.inbound.http.request_id import RequestIdMiddleware
-from sms.adapters.inbound.http.routers import consents, health, messages, twilio_webhooks
+from sms.adapters.inbound.http.routers import (
+    consents,
+    health,
+    messages,
+    twilio_webhooks,
+    verifications,
+)
 from sms.config.composition import build_components
 from sms.config.logging import configure_logging
 from sms.config.metrics import metrics_config
@@ -52,5 +58,6 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(health.router)
     app.include_router(messages.router)
     app.include_router(consents.router)
+    app.include_router(verifications.router)
     app.include_router(twilio_webhooks.router)
     return app

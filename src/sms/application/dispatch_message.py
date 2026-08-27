@@ -21,7 +21,7 @@ from sms.application.revoke_consent import RevokeConsent
 from sms.domain.errors import PermanentProviderError, TransientProviderError
 from sms.domain.model.consent import ConsentChannel, ConsentStatus
 from sms.domain.model.ids import MessageId
-from sms.domain.model.message import Message, MessageStatus
+from sms.domain.model.message import Message, MessagePurpose, MessageStatus
 from sms.domain.ports.clock import Clock
 from sms.domain.ports.provider import SmsProvider
 from sms.domain.ports.rate_limiter import RateLimiter
@@ -35,6 +35,27 @@ RETRIES_EXHAUSTED_ERROR_CODE = "retries_exhausted"
 # a user-initiated inbound message, so they are exempt from the consent gate below — a HELP
 # can come from a number that never registered consent (D-018).
 AUTO_REPLY_REQUESTER = "system:auto-reply"
+
+
+def _consent_allows_dispatch(purpose: MessagePurpose, status: ConsentStatus) -> bool:
+    """Whether a message may still go out, given what the trail says now.
+
+    This is the *second* consent check, and it has to answer exactly as the first one did or the
+    exemption is theatre: the route would answer 202 and the worker would cancel the message
+    seconds later, leaving the caller with a success it never got. That failure is silent by
+    construction, which is why the rule lives in one function both sides of the story can be
+    read against.
+
+    A verification is exempt from `NONE` only. `REVOKED` stops everything: STOP is absolute for
+    the carrier, and the provider refuses the send anyway (D-025 — a permanent opt-out error
+    from the provider records the revocation in the trail). "Never consented" and "asked to
+    stop" look adjacent in an enum and are opposite in law.
+    """
+    if status is ConsentStatus.GRANTED:
+        return True
+    if status is ConsentStatus.REVOKED:
+        return False
+    return purpose is MessagePurpose.VERIFICATION
 
 
 class DispatchOutcome(StrEnum):
@@ -99,9 +120,8 @@ class DispatchMessage:
             # Consent re-check: a STOP or API revocation may have landed while the message
             # sat queued or held (D-002/D-003). Never send past a revocation. Keyword
             # auto-replies are exempt (see AUTO_REPLY_REQUESTER).
-            if (
-                message.requester != AUTO_REPLY_REQUESTER
-                and uow.consents.current_status(message.to) is not ConsentStatus.GRANTED
+            if message.requester != AUTO_REPLY_REQUESTER and not _consent_allows_dispatch(
+                message.purpose, uow.consents.current_status(message.to)
             ):
                 message.cancel(self._clock.now())
                 uow.messages.save(message)

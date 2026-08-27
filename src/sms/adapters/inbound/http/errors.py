@@ -23,6 +23,8 @@ from sms.domain.errors import (
     RecipientTimezoneRequiredError,
     UnknownFromNumberError,
     UnsupportedDestinationCountryError,
+    VerificationRateLimitedError,
+    VerificationUnavailableError,
 )
 
 _logger = structlog.get_logger(__name__)
@@ -41,6 +43,11 @@ _STATUS_BY_ERROR: dict[type[DomainError], int] = {
     DuplicateIdempotencyKeyError: status.HTTP_409_CONFLICT,
     ConsentRequiredError: status.HTTP_422_UNPROCESSABLE_CONTENT,
     ConsentRevokedError: status.HTTP_422_UNPROCESSABLE_CONTENT,
+    # 429 says "wait", 503 says "retry". The caller maps refusals by code and reacts
+    # differently to each, so collapsing them would have it back off ten minutes over a Redis
+    # blip (D-032).
+    VerificationRateLimitedError: status.HTTP_429_TOO_MANY_REQUESTS,
+    VerificationUnavailableError: status.HTTP_503_SERVICE_UNAVAILABLE,
 }
 
 

@@ -25,6 +25,7 @@ from sms.adapters.outbound.redis_.rate_limiter import (
     RateLimitConfig,
     RedisTokenBucketRateLimiter,
 )
+from sms.adapters.outbound.redis_.verification_throttle import RedisVerificationThrottle
 from sms.adapters.outbound.twilio.fake import FakeSmsProvider
 from sms.adapters.outbound.twilio.provider import TwilioSmsProvider
 from sms.application.dispatch_message import DispatchMessage
@@ -40,6 +41,7 @@ from sms.application.register_consent import RegisterConsent
 from sms.application.release_held_messages import ReleaseHeldMessages
 from sms.application.revoke_consent import RevokeConsent
 from sms.application.send_message import SendConfig, SendMessage
+from sms.application.send_verification import SendVerification
 from sms.application.sweep_stuck_messages import SweepConfig, SweepStuckMessages
 from sms.config.settings import Settings
 from sms.domain.model.phone import BRAZIL_COUNTRY_CODE, US_COUNTRY_CODE
@@ -70,6 +72,7 @@ class AppComponents:
     event_queue: CeleryEventQueue
     send_config: SendConfig
     rate_limiter: RedisTokenBucketRateLimiter
+    verification_throttle: RedisVerificationThrottle
     webhook_validator: RequestValidator
 
     def unit_of_work(self) -> SqlAlchemyUnitOfWork:
@@ -117,6 +120,18 @@ class AppComponents:
                     self.settings.price_per_segment_usd_by_country
                 ),
             ),
+        )
+
+    def send_verification_use_case(self) -> SendVerification:
+        # The template is validated at boot, so it cannot be None here; the assertion states
+        # that dependency rather than leaving mypy to widen the type into the use case.
+        template = self.settings.verification_template
+        assert template is not None
+        return SendVerification(
+            uow=self.unit_of_work(),
+            send_message=self.send_message_use_case(),
+            throttle=self.verification_throttle,
+            template=template,
         )
 
     def get_consent_use_case(self) -> GetConsent:
@@ -215,6 +230,11 @@ def build_components(settings: Settings) -> AppComponents:
                 default_mps=settings.default_mps, per_number_mps=settings.mps_overrides
             ),
             clock,
+        ),
+        verification_throttle=RedisVerificationThrottle(
+            redis,
+            max_per_short_window=settings.verification_max_per_10_min,
+            max_per_hour=settings.verification_max_per_hour,
         ),
         # Without a Twilio auth token (fake provider in dev) every webhook signature fails
         # closed with 403 — webhooks are only meaningful against the real provider.

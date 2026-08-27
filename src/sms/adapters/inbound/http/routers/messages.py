@@ -160,8 +160,8 @@ def send_message(
         id=message.id.value,
         status=message.status,
         scheduled_at=message.scheduled_at,
-        segments=_segments(message),
-        estimated_cost_usd=_cost(message),
+        segments=segments_of(message),
+        estimated_cost_usd=cost_of(message),
     )
 
 
@@ -190,8 +190,8 @@ def get_message(
             message.recipient_timezone.value if message.recipient_timezone else None
         ),
         scheduled_at=message.scheduled_at,
-        segments=_segments(message),
-        estimated_cost_usd=_cost(message),
+        segments=segments_of(message),
+        estimated_cost_usd=cost_of(message),
         provider_sid=message.provider_sid,
         provider_error_code=message.provider_error_code,
         requester=message.requester,
@@ -201,11 +201,11 @@ def get_message(
     )
 
 
-def _segments(message: Message) -> SegmentsOut:
+def segments_of(message: Message) -> SegmentsOut:
     return SegmentsOut(encoding=message.encoding.value, count=message.segment_count)
 
 
-def _cost(message: Message) -> str:
+def cost_of(message: Message) -> str:
     # Fixed 5 decimal places (the column scale), so accept-time and DB-roundtrip responses
     # render identically.
     return str(message.estimated_cost_usd.quantize(Decimal("0.00001")))

@@ -25,7 +25,7 @@ from sms.domain.errors import (
 from sms.domain.model.body import MessageBody
 from sms.domain.model.consent import ConsentStatus
 from sms.domain.model.ids import IdempotencyKey, MessageId
-from sms.domain.model.message import Message, MessageStatus
+from sms.domain.model.message import Message, MessagePurpose, MessageStatus
 from sms.domain.model.phone import US_COUNTRY_CODE, PhoneNumber
 from sms.domain.model.quiet_hours import (
     DEFAULT_QUIET_HOURS,
@@ -77,6 +77,10 @@ class SendMessageCommand:
     from_number: str | None
     idempotency_key: str
     requester: str
+    # Set by the use case that composed the body, never by a field the caller sends: it is what
+    # the consent gate below branches on, so a caller able to set it would hold the key to its
+    # own exemption.
+    purpose: MessagePurpose = MessagePurpose.TRANSACTIONAL
 
 
 @dataclass(frozen=True, slots=True)
@@ -150,18 +154,26 @@ class SendMessage:
             price_per_segment_usd=self._config.price_for(to),
             now=now,
             scheduled_at=scheduled_at,
+            purpose=command.purpose,
         )
         try:
             with self._uow as uow:
                 consent = uow.consents.current_status(to)
-                if consent is ConsentStatus.NONE:
-                    raise ConsentRequiredError(
-                        "No consent registered for the destination number",
-                        {"to": to.masked},
-                    )
+                # Revocation is checked first and exempts nobody. A verification is exempt from
+                # *never having consented* — the recipient typed the number seconds ago — but a
+                # STOP is absolute for the carrier, and the provider refuses the send anyway
+                # (D-025 — a permanent opt-out error from the provider records the revocation in
+                # the trail). The two situations look adjacent and are opposite.
                 if consent is ConsentStatus.REVOKED:
                     raise ConsentRevokedError(
                         "The destination number revoked consent", {"to": to.masked}
+                    )
+                if consent is ConsentStatus.NONE and command.purpose is not (
+                    MessagePurpose.VERIFICATION
+                ):
+                    raise ConsentRequiredError(
+                        "No consent registered for the destination number",
+                        {"to": to.masked},
                     )
                 uow.messages.add(message)
                 uow.commit()
