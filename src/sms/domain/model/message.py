@@ -29,6 +29,24 @@ from sms.domain.model.phone import PhoneNumber
 from sms.domain.model.quiet_hours import RecipientTimezone
 
 
+class MessagePurpose(StrEnum):
+    """Why a message exists, which is what decides whether the consent gate applies to it.
+
+    This is not a label for reporting. Both consent checks — the one at acceptance and the
+    worker's re-check before the provider call — read it, and a message a caller could mark
+    freely would be a consent bypass with a boolean for a lock. It is therefore set by the use
+    case that composed the body, never by a field the caller sends.
+    """
+
+    TRANSACTIONAL = "transactional"
+    # A one-time code, composed by this gateway from its own template. Exempt from *needing*
+    # consent, because the recipient typed the number seconds ago and the disclosure required
+    # at that moment is shown by whoever collected it. Never exempt from a revocation: STOP is
+    # absolute for the carrier, and the provider refuses the send anyway (D-025 — a permanent
+    # opt-out error from the provider records the revocation in the trail).
+    VERIFICATION = "verification"
+
+
 class MessageStatus(StrEnum):
     HELD = "held"
     QUEUED = "queued"
@@ -94,6 +112,7 @@ class Message:
     idempotency_key: IdempotencyKey
     request_fingerprint: str
     requester: str
+    purpose: MessagePurpose
     provider_sid: str | None
     provider_error_code: str | None
     created_at: datetime
@@ -118,6 +137,7 @@ class Message:
         price_per_segment_usd: Decimal,
         now: datetime,
         scheduled_at: datetime | None = None,
+        purpose: MessagePurpose = MessagePurpose.TRANSACTIONAL,
     ) -> Message:
         """Create an accepted message: ``queued``, or ``held`` when ``scheduled_at`` is given."""
         segments = body.segments
@@ -136,6 +156,7 @@ class Message:
             idempotency_key=idempotency_key,
             request_fingerprint=request_fingerprint,
             requester=requester,
+            purpose=purpose,
             provider_sid=None,
             provider_error_code=None,
             created_at=now,

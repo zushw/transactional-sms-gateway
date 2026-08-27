@@ -14,7 +14,7 @@ from sms.domain.model.body import Encoding, MessageBody
 from sms.domain.model.consent import ConsentEvent
 from sms.domain.model.ids import IdempotencyKey, MessageId
 from sms.domain.model.inbound import InboundMessage
-from sms.domain.model.message import Message, MessageStatus
+from sms.domain.model.message import Message, MessagePurpose, MessageStatus
 from sms.domain.model.phone import PhoneNumber
 from sms.domain.model.provider_events import ProviderStatusEvent
 from sms.domain.model.quiet_hours import RecipientTimezone
@@ -38,6 +38,7 @@ def message_to_row(message: Message) -> MessageRow:
         idempotency_key=message.idempotency_key.value,
         request_fingerprint=message.request_fingerprint,
         requester=message.requester,
+        purpose=message.purpose.value,
         provider_message_sid=message.provider_sid,
         provider_error_code=message.provider_error_code,
         created_at=message.created_at,
@@ -68,6 +69,7 @@ def row_to_message(row: MessageRow) -> Message:
         idempotency_key=IdempotencyKey(row.idempotency_key),
         request_fingerprint=row.request_fingerprint,
         requester=row.requester,
+        purpose=MessagePurpose(row.purpose),
         provider_sid=row.provider_message_sid,
         provider_error_code=row.provider_error_code,
         created_at=row.created_at,

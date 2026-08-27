@@ -4,7 +4,7 @@ from decimal import Decimal
 import pytest
 
 from sms.domain.errors import InvalidStateTransitionError
-from sms.domain.model.message import Message, MessageStatus
+from sms.domain.model.message import Message, MessagePurpose, MessageStatus
 
 from .helpers import NOW, build_message
 
@@ -137,3 +137,30 @@ class TestProviderStatusApplication:
         result = message.apply_provider_status(MessageStatus.SENDING, LATER)
         assert result.applied is False
         assert result.reason == "not_a_provider_target_status"
+
+
+class TestMessagePurpose:
+    def test_a_message_is_transactional_unless_said_otherwise(self) -> None:
+        # The default has to be the *restrictive* one: a caller path that forgets to pass a
+        # purpose must land under the consent gate, never outside it.
+        assert build_message().purpose is MessagePurpose.TRANSACTIONAL
+
+    def test_a_verification_carries_its_purpose(self) -> None:
+        message = build_message(purpose=MessagePurpose.VERIFICATION)
+        assert message.purpose is MessagePurpose.VERIFICATION
+
+    def test_purpose_stays_out_of_the_request_fingerprint(self) -> None:
+        """The fingerprint is compared against the value *persisted* with older messages.
+
+        Adding a key to the canonical JSON would make every replay of a key issued before the
+        deploy answer 409 instead of 200 — a break with no upside, since a verification body
+        differs from a transactional one anyway.
+        """
+        import inspect
+
+        from sms.application import send_message as send_message_module
+
+        source = inspect.getsource(send_message_module._fingerprint)
+        assert "purpose" not in source
+        # Pin the canary too, so this does not pass by finding nothing after a rename.
+        assert '"urgent": urgent,' in source

@@ -40,6 +40,9 @@ class MessageRow(Base):
     idempotency_key: Mapped[str] = mapped_column(String(255))
     request_fingerprint: Mapped[str] = mapped_column(String(64))
     requester: Mapped[str] = mapped_column(String(64))
+    # Why the message exists (migration 0005). Read by both consent checks, so it is a rule and
+    # not a label; the server default keeps a path that forgets it under the gate, not outside.
+    purpose: Mapped[str] = mapped_column(String(16), server_default="transactional")
     provider_message_sid: Mapped[str | None] = mapped_column(String(64))
     # 128 chars: AWS codes are "<ErrorCode>/<Reason>" pairs (up to ~66 chars).
     provider_error_code: Mapped[str | None] = mapped_column(String(128))

@@ -14,7 +14,7 @@ import structlog
 
 from sms.domain.model.body import MessageBody
 from sms.domain.model.ids import IdempotencyKey, MessageId
-from sms.domain.model.message import Message
+from sms.domain.model.message import Message, MessagePurpose
 from sms.domain.model.phone import PhoneNumber
 from sms.domain.model.quiet_hours import RecipientTimezone
 
@@ -86,6 +86,7 @@ def build_message(
     idempotency_key: str = "key-1",
     now: datetime = NOW,
     requester: str = "test-service",
+    purpose: MessagePurpose = MessagePurpose.TRANSACTIONAL,
 ) -> Message:
     return Message.create(
         id=MessageId.new(),
@@ -100,4 +101,5 @@ def build_message(
         price_per_segment_usd=Decimal("0.0079"),
         now=now,
         scheduled_at=scheduled_at,
+        purpose=purpose,
     )
