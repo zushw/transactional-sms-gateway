@@ -56,6 +56,15 @@ class ConsentRepository(Protocol):
 
     def current_status(self, phone: PhoneNumber) -> ConsentStatus: ...
 
+    def trail(self, phone: PhoneNumber, limit: int) -> list[ConsentEvent]:
+        """The number's events, most recent first, capped at ``limit``.
+
+        Same ordering as ``current_status``, which is what lets a caller that asks for both
+        derive one from the other instead of running two queries a concurrent write could fall
+        between.
+        """
+        ...
+
 
 class ProviderEventRepository(Protocol):
     def add(self, event: ProviderStatusEvent) -> None:

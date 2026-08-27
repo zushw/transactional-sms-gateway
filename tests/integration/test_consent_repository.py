@@ -109,3 +109,93 @@ def test_consent_without_a_subject_still_persists(session_factory: sessionmaker[
 
     with SqlAlchemyUnitOfWork(session_factory) as uow:
         assert uow.consents.current_status(PHONE) is ConsentStatus.GRANTED
+
+
+def test_trail_returns_events_most_recent_first(session_factory: sessionmaker[Session]) -> None:
+    with SqlAlchemyUnitOfWork(session_factory) as uow:
+        uow.consents.append(_event(ConsentKind.GRANTED, NOW))
+        uow.consents.append(_event(ConsentKind.REVOKED, NOW + timedelta(hours=1)))
+        uow.consents.append(_event(ConsentKind.GRANTED, NOW + timedelta(hours=2)))
+        uow.commit()
+
+    with SqlAlchemyUnitOfWork(session_factory) as uow:
+        trail = uow.consents.trail(PHONE, limit=50)
+
+    assert [event.kind for event in trail] == [
+        ConsentKind.GRANTED,
+        ConsentKind.REVOKED,
+        ConsentKind.GRANTED,
+    ]
+    assert [event.occurred_at for event in trail] == sorted(
+        (event.occurred_at for event in trail), reverse=True
+    )
+
+
+def test_the_head_of_the_trail_is_the_current_status(
+    session_factory: sessionmaker[Session],
+) -> None:
+    # The property the endpoint depends on: asking for both must not need two queries, because a
+    # concurrent write falling between them would answer "granted" over a trail whose newest
+    # event is a revocation.
+    with SqlAlchemyUnitOfWork(session_factory) as uow:
+        uow.consents.append(_event(ConsentKind.GRANTED, NOW))
+        uow.consents.append(_event(ConsentKind.REVOKED, NOW + timedelta(hours=1)))
+        uow.commit()
+
+    with SqlAlchemyUnitOfWork(session_factory) as uow:
+        trail = uow.consents.trail(PHONE, limit=50)
+        status = uow.consents.current_status(PHONE)
+
+    assert trail[0].kind.value == status.value
+
+
+def test_trail_is_capped_by_limit(session_factory: sessionmaker[Session]) -> None:
+    with SqlAlchemyUnitOfWork(session_factory) as uow:
+        for hour in range(5):
+            uow.consents.append(_event(ConsentKind.GRANTED, NOW + timedelta(hours=hour)))
+        uow.commit()
+
+    with SqlAlchemyUnitOfWork(session_factory) as uow:
+        trail = uow.consents.trail(PHONE, limit=2)
+
+    assert len(trail) == 2
+    # The cap keeps the newest, not an arbitrary two.
+    assert trail[0].occurred_at == NOW + timedelta(hours=4)
+
+
+def test_trail_is_empty_for_a_number_with_no_events(
+    session_factory: sessionmaker[Session],
+) -> None:
+    with SqlAlchemyUnitOfWork(session_factory) as uow:
+        assert uow.consents.trail(OTHER_PHONE, limit=50) == []
+
+
+def test_trail_carries_the_subject_back_out_of_the_row(
+    session_factory: sessionmaker[Session],
+) -> None:
+    # The reverse mapper had no consumer until now, so this is the first thing that proves the
+    # subject columns survive the round trip as domain values rather than as raw strings.
+    event = ConsentEvent(
+        id=uuid.uuid4(),
+        phone_number=PHONE,
+        kind=ConsentKind.GRANTED,
+        channel=ConsentChannel.API,
+        consent_text="I agree to receive OTP codes",
+        actor="orders-service",
+        occurred_at=NOW,
+        subject_ref="user:42",
+        subject_ip="203.0.113.7",
+        subject_user_agent="Mozilla/5.0",
+    )
+    with SqlAlchemyUnitOfWork(session_factory) as uow:
+        uow.consents.append(event)
+        uow.commit()
+
+    with SqlAlchemyUnitOfWork(session_factory) as uow:
+        [restored] = uow.consents.trail(PHONE, limit=50)
+
+    assert restored.phone_number == PHONE
+    assert restored.channel is ConsentChannel.API
+    assert restored.actor == "orders-service"
+    assert restored.subject_ref == "user:42"
+    assert restored.subject_ip == "203.0.113.7"

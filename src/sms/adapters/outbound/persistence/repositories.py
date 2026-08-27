@@ -18,6 +18,7 @@ from sms.adapters.outbound.persistence.mappers import (
     inbound_to_row,
     message_to_row,
     provider_event_to_row,
+    row_to_consent_event,
     row_to_message,
 )
 from sms.adapters.outbound.persistence.models import (
@@ -137,6 +138,15 @@ class PostgresConsentRepository:
         if kind is None:
             return ConsentStatus.NONE
         return ConsentStatus(kind)
+
+    def trail(self, phone: PhoneNumber, limit: int) -> list[ConsentEvent]:
+        stmt = (
+            select(ConsentEventRow)
+            .where(ConsentEventRow.phone_number == phone.value)
+            .order_by(ConsentEventRow.occurred_at.desc(), ConsentEventRow.created_at.desc())
+            .limit(limit)
+        )
+        return [row_to_consent_event(row) for row in self._session.scalars(stmt)]
 
 
 class PostgresProviderEventRepository:
