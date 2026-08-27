@@ -339,3 +339,92 @@ class TestConsentSubjectNullability:
         response = self._post(client, "+14155552714", subject_ref="")
         assert response.status_code == 400
         assert response.json()["code"] == "validation_error"
+
+
+def lookup(client: TestClient, phone: str, **params: Any) -> Any:
+    return client.get(f"/v1/consents/{phone}", params=params, headers={"X-API-Key": TEST_API_KEY})
+
+
+class TestConsentLookup:
+    def test_a_number_with_no_trail_is_none_with_200(self, client: TestClient) -> None:
+        # Not a 404: the resource is the consent state of a number, and that always exists.
+        response = lookup(client, "+14155554001")
+        assert response.status_code == 200
+        payload = response.json()
+        assert payload["status"] == "none"
+        assert payload["occurred_at"] is None
+        assert payload["phone_number"] == "+14155554001"
+
+    def test_status_follows_the_latest_event(self, client: TestClient) -> None:
+        phone = "+14155554002"
+        assert grant(client, phone).status_code == 201
+        assert lookup(client, phone).json()["status"] == "granted"
+
+        assert revoke(client, phone).status_code == 204
+        assert lookup(client, phone).json()["status"] == "revoked"
+
+        assert grant(client, phone).status_code == 201
+        assert lookup(client, phone).json()["status"] == "granted"
+
+    def test_the_trail_is_absent_unless_asked_for(self, client: TestClient) -> None:
+        phone = "+14155554003"
+        assert grant(client, phone).status_code == 201
+        # null means "not requested" and is a different answer from [] — see the schema.
+        assert lookup(client, phone).json()["trail"] is None
+
+    def test_the_trail_comes_newest_first_when_asked_for(self, client: TestClient) -> None:
+        phone = "+14155554004"
+        assert grant(client, phone).status_code == 201
+        assert revoke(client, phone).status_code == 204
+
+        trail = lookup(client, phone, include_trail="true").json()["trail"]
+        assert [event["kind"] for event in trail] == ["revoked", "granted"]
+        assert [event["channel"] for event in trail] == ["api", "api"]
+
+    def test_an_asked_for_trail_of_a_number_with_no_events_is_empty_not_null(
+        self, client: TestClient
+    ) -> None:
+        payload = lookup(client, "+14155554005", include_trail="true").json()
+        assert payload["trail"] == []
+        assert payload["status"] == "none"
+
+    def test_the_trail_never_carries_the_text_or_the_subject(self, client: TestClient) -> None:
+        # The payload is metadata only: every key in this gateway has the same authority, so an
+        # address or a user-agent here would be personal data handed to any calling service.
+        phone = "+14155554006"
+        response = client.post(
+            "/v1/consents",
+            json={
+                "phone_number": phone,
+                "consent_text": "I agree to receive OTP codes",
+                "subject_ref": "user:42",
+                "subject_ip": "203.0.113.7",
+                "subject_user_agent": "Mozilla/5.0",
+            },
+            headers={"X-API-Key": TEST_API_KEY},
+        )
+        assert response.status_code == 201
+
+        body = lookup(client, phone, include_trail="true").text
+        assert "203.0.113.7" not in body
+        assert "Mozilla" not in body
+        assert "user:42" not in body
+        assert "I agree to receive OTP codes" not in body
+
+    def test_status_and_trail_cannot_disagree(self, client: TestClient) -> None:
+        # Both come from one ordered read; the head of the trail is the status by construction.
+        phone = "+14155554007"
+        assert grant(client, phone).status_code == 201
+        assert revoke(client, phone).status_code == 204
+
+        payload = lookup(client, phone, include_trail="true").json()
+        assert payload["status"] == payload["trail"][0]["kind"]
+        assert payload["occurred_at"] == payload["trail"][0]["occurred_at"]
+
+    def test_an_invalid_number_is_rejected(self, client: TestClient) -> None:
+        response = lookup(client, "not-a-phone")
+        assert response.status_code == 400
+        assert response.json()["code"] == "invalid_phone_number"
+
+    def test_requires_auth(self, client: TestClient) -> None:
+        assert client.get("/v1/consents/+14155554008").status_code == 401

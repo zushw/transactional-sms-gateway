@@ -6,11 +6,12 @@ import ipaddress
 from datetime import datetime
 from typing import Annotated
 
-from fastapi import APIRouter, status
+from fastapi import APIRouter, Query, status
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, StringConstraints
 
 from sms.adapters.inbound.http.deps import Components, Requester
 from sms.adapters.inbound.http.schemas import ErrorResponse
+from sms.application.get_consent import TRAIL_LIMIT
 
 router = APIRouter(prefix="/v1/consents", tags=["consents"])
 
@@ -139,6 +140,100 @@ class ConsentResponse(BaseModel):
     phone_number: str
     status: str
     occurred_at: datetime
+
+
+class ConsentEventOut(BaseModel):
+    """One event of the trail, metadata only.
+
+    `consent_text` and the three subject columns are deliberately **not** here. Every API key in
+    this gateway carries the same authority (there is no per-key scope yet), so returning an
+    address and a user-agent would hand personal data to any calling service for any number.
+    Whoever needs them for a contestation reads the table; widening this payload is a decision to
+    take on purpose, not a default to drift into.
+    """
+
+    kind: str = Field(description="granted or revoked")
+    channel: str = Field(description="api, sms_keyword or provider_block")
+    actor: str = Field(description="Calling service, or `inbound:<sid>` for a keyword event")
+    occurred_at: datetime
+
+
+class ConsentStateResponse(BaseModel):
+    model_config = ConfigDict(
+        json_schema_extra={
+            "examples": [
+                {
+                    "phone_number": "+14155552671",
+                    "status": "granted",
+                    "occurred_at": "2026-08-14T12:00:00Z",
+                    "trail": None,
+                }
+            ]
+        }
+    )
+
+    phone_number: str
+    status: str = Field(
+        description="granted, revoked, or none when the number has no trail at all. A number "
+        "that was never seen is `none` with 200 — not a 404, which stays reserved for a route "
+        "or resource that does not exist."
+    )
+    occurred_at: datetime | None = Field(
+        description="When the most recent event happened; null when there is no trail"
+    )
+    trail: list[ConsentEventOut] | None = Field(
+        description="Only present with `include_trail=true`. `null` means it was not asked "
+        f"for; `[]` means it was and there is nothing. At most {TRAIL_LIMIT} events, newest "
+        "first."
+    )
+
+
+@router.get(
+    "/{phone_number}",
+    response_model=ConsentStateResponse,
+    responses={
+        status.HTTP_400_BAD_REQUEST: {"model": ErrorResponse},
+        status.HTTP_401_UNAUTHORIZED: {"model": ErrorResponse},
+    },
+    summary="Read the consent state of a destination number",
+)
+def get_consent(
+    phone_number: str,
+    requester: Requester,
+    components: Components,
+    include_trail: Annotated[
+        bool,
+        Query(description="Return the events behind the status, newest first"),
+    ] = False,
+) -> ConsentStateResponse:
+    """Read the current consent state, and on request the trail behind it.
+
+    **This does not replace handling `422` when sending.** Consent can be revoked between this
+    lookup and the `POST /v1/messages` that follows — a `STOP` needs no warning — so a `granted`
+    here is what was true when it was read, not a guarantee about the next request. The lookup
+    exists so a caller can show an opt-in control instead of an error, not to skip the error.
+    """
+    view = components.get_consent_use_case().execute(
+        phone=phone_number, include_trail=include_trail
+    )
+    return ConsentStateResponse(
+        phone_number=view.phone_number.value,
+        status=view.status.value,
+        occurred_at=view.occurred_at,
+        trail=(
+            None
+            if view.trail is None
+            else [
+                ConsentEventOut(
+                    kind=event.kind.value,
+                    channel=event.channel.value,
+                    actor=event.actor,
+                    occurred_at=event.occurred_at,
+                )
+                for event in view.trail
+            ]
+        ),
+    )
 
 
 @router.post(

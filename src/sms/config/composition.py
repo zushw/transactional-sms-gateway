@@ -28,6 +28,7 @@ from sms.adapters.outbound.redis_.rate_limiter import (
 from sms.adapters.outbound.twilio.fake import FakeSmsProvider
 from sms.adapters.outbound.twilio.provider import TwilioSmsProvider
 from sms.application.dispatch_message import DispatchMessage
+from sms.application.get_consent import GetConsent
 from sms.application.get_message import GetMessage
 from sms.application.process_inbound_message import (
     InboundConfig,
@@ -117,6 +118,9 @@ class AppComponents:
                 ),
             ),
         )
+
+    def get_consent_use_case(self) -> GetConsent:
+        return GetConsent(uow=self.unit_of_work())
 
     def register_consent_use_case(self) -> RegisterConsent:
         return RegisterConsent(uow=self.unit_of_work(), clock=self.clock)
