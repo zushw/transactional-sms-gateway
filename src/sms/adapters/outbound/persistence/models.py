@@ -64,6 +64,12 @@ class ConsentEventRow(Base):
     actor: Mapped[str] = mapped_column(String(64))
     occurred_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    # Who consented, as opposed to which service reported it (migration 0004). All nullable:
+    # keyword consent over SMS has no subject. 45 is the longest textual IPv6 address; the
+    # user-agent is Text because truncating it would corrupt the evidence it exists to be.
+    subject_ref: Mapped[str | None] = mapped_column(String(128))
+    subject_ip: Mapped[str | None] = mapped_column(String(45))
+    subject_user_agent: Mapped[str | None] = mapped_column(Text)
 
 
 class ProviderStatusEventRow(Base):
