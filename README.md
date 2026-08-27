@@ -68,7 +68,7 @@ make lint-infra   # cfn-lint over the CloudFormation templates in deploy/ (offli
 make audit        # CVE audit of the dependencies that ship
 ```
 
-`make test` enforces a coverage floor (90%, currently at ~91%) over the full suite. `make
+`make test` enforces a coverage floor (90%, currently at ~92%) over the full suite. `make
 test-unit` deliberately skips coverage: the threshold is calibrated for the full suite and the
 unit subset would fail it for the wrong reason. CI runs both, plus the audit on a weekly schedule.
 
