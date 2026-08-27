@@ -18,6 +18,11 @@ router = APIRouter(prefix="/v1/consents", tags=["consents"])
 # drift apart. All three strip surrounding whitespace and reject the empty result: without that,
 # "" and "   " persist as non-NULL and "no subject" ends up with two representations, so the
 # query looking for events that carry a subject finds ones that do not.
+#
+# An explicit null is *not* the empty string, and is accepted exactly like an absent key. That
+# matters more than it looks: a caller building the body with all three keys always present,
+# filling null where it has no value, is a normal shape — and rejecting it would reproduce the
+# extra="forbid" failure this migration existed to remove.
 
 # 128 for a reference in the caller's own namespace. Genuinely opaque — validating its shape
 # would couple this gateway to one caller's identity model while it serves several.
@@ -40,9 +45,19 @@ def _one_ip_address(value: str) -> str:
     depends on the caller's proxy topology and where its trust boundary sits; guessing wrong
     records a different person's address as evidence. Reject, do not repair — a caller with no
     clean address omits the field, which is what the keyword and backfill paths already do.
+
+    Unmapping an IPv4-mapped address **is** done, and the two are not in tension. A node with no
+    proxy in front of it reports ``::ffff:203.0.113.7``, which is the same address as
+    ``203.0.113.7`` by definition (RFC 4291 §2.5.5.2) — the conversion is lossless and has one
+    possible answer. Picking a hop out of a chain has several, and only the caller knows which.
+    Without this, the same address arriving through two paths would be stored two ways and would
+    not compare equal, which is the whole point of storing a canonical form.
     """
     try:
-        return str(ipaddress.ip_address(value))
+        parsed = ipaddress.ip_address(value)
+        if isinstance(parsed, ipaddress.IPv6Address) and parsed.ipv4_mapped is not None:
+            parsed = parsed.ipv4_mapped
+        return str(parsed)
     except ValueError:
         raise ValueError(
             "must be a single IP address (IPv4 or IPv6), not an X-Forwarded-For chain; "
@@ -84,12 +99,8 @@ class RegisterConsentRequest(BaseModel):
         min_length=1,
         description="Exact text shown to the end user at opt-in (kept for audit)",
     )
-    # Opaque to this gateway: stored, never parsed. That is what lets it serve several callers
-    # without adopting any one of their identity models.
-    #
-    # All three strip surrounding whitespace and reject the empty result. Without that, "" and
-    # "   " persist as non-NULL and "no subject" ends up with two representations, so the query
-    # that looks for events carrying a subject reports ones that do not.
+    # Who consented, as opposed to which service reported it. The three types above carry the
+    # rules and the reasoning.
     subject_ref: SubjectRef | None = Field(
         default=None,
         description="Who consented, in the caller's own namespace (e.g. `user:12345`). "
@@ -100,8 +111,9 @@ class RegisterConsentRequest(BaseModel):
         default=None,
         description="Address the acceptance came from, validated: **one** IPv4 or IPv6 "
         "address, never an `X-Forwarded-For` chain. Resolve the client address before "
-        "sending, and omit the field entirely when there is no clean one — a rejected value "
-        "fails the whole consent registration.",
+        "sending. An IPv4-mapped address (`::ffff:203.0.113.7`) is stored unmapped, so the "
+        "same address reaching us through different paths compares equal. Send `null` — or "
+        "omit the key — when there is no address; both are accepted and mean the same thing.",
     )
     subject_user_agent: SubjectUserAgent | None = Field(
         default=None,

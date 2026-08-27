@@ -235,3 +235,107 @@ class TestConsentSubject:
             ).one()
             assert row.subject_ref == "user:12345"
             assert row.subject_ip == "203.0.113.7"
+
+    @pytest.mark.parametrize(
+        ("spelling", "stored"),
+        [
+            # A node with no proxy in front of it reports the mapped form. It is the same
+            # address as the dotted one (RFC 4291 §2.5.5.2), so both have to land identically —
+            # otherwise the same person reaching us through two paths produces two values that
+            # never compare equal, and the canonical form buys nothing.
+            ("::ffff:203.0.113.7", "203.0.113.7"),
+            ("::ffff:cb00:7107", "203.0.113.7"),
+            ("203.0.113.7", "203.0.113.7"),
+        ],
+    )
+    def test_an_ipv4_mapped_address_is_stored_unmapped(
+        self,
+        client: TestClient,
+        session_factory: sessionmaker[Session],
+        spelling: str,
+        stored: str,
+    ) -> None:
+        phone = f"+1415555{abs(hash(spelling)) % 10000:04d}"
+        assert self._grant_with_subject(client, phone, subject_ip=spelling).status_code == 201
+
+        with session_factory() as session:
+            row = session.scalars(
+                select(ConsentEventRow).where(ConsentEventRow.phone_number == phone)
+            ).one()
+            assert row.subject_ip == stored
+
+
+class TestConsentSubjectNullability:
+    """An explicit null is the same as an absent field — pinned because a caller builds the body
+    with all three keys always present, filling null where it has no value."""
+
+    def _post(self, client: TestClient, phone: str, **subject: Any) -> Any:
+        body: dict[str, Any] = {
+            "phone_number": phone,
+            "consent_text": "I agree to receive OTP codes",
+            **subject,
+        }
+        return client.post("/v1/consents", json=body, headers={"X-API-Key": TEST_API_KEY})
+
+    def test_all_three_explicitly_null_is_accepted(
+        self, client: TestClient, session_factory: sessionmaker[Session]
+    ) -> None:
+        response = self._post(
+            client,
+            "+14155552710",
+            subject_ref=None,
+            subject_ip=None,
+            subject_user_agent=None,
+        )
+        assert response.status_code == 201
+
+        with session_factory() as session:
+            row = session.scalars(
+                select(ConsentEventRow).where(ConsentEventRow.phone_number == "+14155552710")
+            ).one()
+            assert (row.subject_ref, row.subject_ip, row.subject_user_agent) == (None, None, None)
+
+    def test_a_partial_subject_with_nulls_is_accepted(
+        self, client: TestClient, session_factory: sessionmaker[Session]
+    ) -> None:
+        # The shape of a consent path outside a web request: the caller knows who, but has no HTTP
+        # request in hand, so there is no address and no user-agent to report.
+        response = self._post(
+            client,
+            "+14155552711",
+            subject_ref="user:42",
+            subject_ip=None,
+            subject_user_agent=None,
+        )
+        assert response.status_code == 201
+
+        with session_factory() as session:
+            row = session.scalars(
+                select(ConsentEventRow).where(ConsentEventRow.phone_number == "+14155552711")
+            ).one()
+            assert row.subject_ref == "user:42"
+            assert (row.subject_ip, row.subject_user_agent) == (None, None)
+
+    def test_null_and_omitted_are_indistinguishable_once_stored(
+        self, client: TestClient, session_factory: sessionmaker[Session]
+    ) -> None:
+        assert self._post(client, "+14155552712", subject_ip=None).status_code == 201
+        assert self._post(client, "+14155552713").status_code == 201
+
+        with session_factory() as session:
+            rows = {
+                row.phone_number: row
+                for row in session.scalars(
+                    select(ConsentEventRow).where(
+                        ConsentEventRow.phone_number.in_(["+14155552712", "+14155552713"])
+                    )
+                )
+            }
+        assert rows["+14155552712"].subject_ip is rows["+14155552713"].subject_ip is None
+
+    def test_an_empty_string_is_still_not_a_null(self, client: TestClient) -> None:
+        # The distinction the caller has to keep: null means "no value", "" means "a value that
+        # happens to be empty", and the second is a bug worth surfacing rather than storing.
+        response = self._post(client, "+14155552714", subject_ref="")
+        assert response.status_code == 400
+        assert response.json()["code"] == "validation_error"

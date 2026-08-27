@@ -132,10 +132,11 @@ original result (no new send); a different payload returns `409`. Opt-out:
 which service reported it — `subject_ref` (an identifier in the caller's own namespace, opaque
 here), `subject_ip` and `subject_user_agent` (D-030 — the consent trail records who consented,
 alongside which service reported it). Omit them when there is no subject to name; consent granted
-by an SMS keyword has none. Two things worth knowing before integrating: `subject_ip` is
-**validated** as a single IPv4/IPv6 address — an `X-Forwarded-For` chain is rejected at any length,
-so resolve the client address or omit the field — and every rejection is `400` `validation_error`,
-never a truncated value.
+by an SMS keyword has none — and an explicit `null` is accepted exactly like an absent key, so a
+caller that always sends all three keys may keep doing so. Two things worth knowing before
+integrating: `subject_ip` is **validated** as a single IPv4/IPv6 address — an `X-Forwarded-For`
+chain is rejected at any length, and an IPv4-mapped address is stored unmapped — and every
+rejection is `400` `validation_error`, never a truncated value.
 
 ```bash
 curl -s -X POST http://localhost:8000/v1/consents \
