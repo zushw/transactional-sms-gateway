@@ -76,6 +76,11 @@ TEST_API_KEY = "test-key"
 TEST_FROM_NUMBER = "+14155552672"
 # Used only to compute/validate X-Twilio-Signature offline (pure HMAC, no network).
 TEST_WEBHOOK_TOKEN = "test-webhook-token"
+# A template verified to stay GSM-7 and one segment.
+TEST_VERIFICATION_TEMPLATE = (
+    "{code} is your Acme verification code. It expires in {minute"
+    "s} minutes. Do not share it. Reply STOP to opt out."
+)
 
 
 def build_settings(database_url: str, redis_url: str) -> Settings:
@@ -87,6 +92,7 @@ def build_settings(database_url: str, redis_url: str) -> Settings:
         default_from_number=TEST_FROM_NUMBER,
         price_per_segment_usd=Decimal("0.0079"),
         twilio_auth_token=TEST_WEBHOOK_TOKEN,
+        verification_template=TEST_VERIFICATION_TEMPLATE,
     )
 
 

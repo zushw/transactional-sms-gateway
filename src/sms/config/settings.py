@@ -11,8 +11,14 @@ from pydantic import BaseModel, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from sms.config.logging import resolve_log_level
+from sms.domain.model.body import Encoding, MessageBody
 from sms.domain.model.phone import US_COUNTRY_CODE, PhoneNumber
 from sms.domain.model.quiet_hours import QuietHoursPolicy
+
+# Bounds the request schema enforces, repeated here because the boot-time template check has to
+# render the worst case the route can actually produce.
+MAX_CODE_LENGTH = 10
+MAX_EXPIRY_MINUTES = 1440
 
 
 class QuietHoursSetting(BaseModel):
@@ -68,6 +74,20 @@ class Settings(BaseSettings):
     # SMS_QUIET_HOURS_OVERRIDES='{"55":{"start_hour":9,"end_hour":22,"blocked_weekdays":[]}}'
     # to allow Brazilian Sundays.
     quiet_hours_overrides: dict[int, QuietHoursSetting] = {}
+
+    # Body of the one-time-code message, composed by this gateway rather than sent by the
+    # caller — which is the property that makes the consent exemption safe (D-032). Two
+    # placeholders, both required: {code} and {minutes}.
+    #
+    # No default, on purpose. A default here would be some other company's brand name going out
+    # over a channel the carrier inspects, and it would go out silently. Since the route needs
+    # no flag to be reachable, any deployment can receive a verification request, so any
+    # deployment has to have said what its message reads.
+    verification_template: str | None = None
+    # Per-destination ceiling for verifications. A ceiling tighter than a typical login limiter
+    # would fire on legitimate traffic instead of abuse.
+    verification_max_per_10_min: int = 5
+    verification_max_per_hour: int = 15
 
     # Which SmsProvider implementation to wire: "fake" (dev/tests), "twilio" or "aws".
     provider: Literal["fake", "twilio", "aws"] = "fake"
@@ -168,6 +188,56 @@ class Settings(BaseSettings):
         if self.provider == "twilio" and not (self.twilio_account_sid and self.twilio_auth_token):
             raise ValueError(
                 "SMS_PROVIDER=twilio requires SMS_TWILIO_ACCOUNT_SID and SMS_TWILIO_AUTH_TOKEN"
+            )
+        return self
+
+    @model_validator(mode="after")
+    def _validate_verification_template(self) -> Self:
+        """Refuse to boot on a template that would cost money or fail at send time.
+
+        Three failures this catches, all of them silent otherwise. A missing placeholder sends a
+        message with no code in it. An accented character switches the encoding to UCS-2 and
+        halves the segment, doubling the bill of *every* one-time code — the trap D-026 already
+        flagged for Portuguese templates. And a template that renders past one segment does the
+        same by length rather than by encoding.
+
+        The check renders the worst case the route can produce — the longest code and the
+        longest expiry the request schema admits — because a template that fits "10 minutes" and
+        not "1440 minutes" fails on a Tuesday, in production, for one flow.
+        """
+        template = self.verification_template
+        if template is None:
+            raise ValueError(
+                "SMS_VERIFICATION_TEMPLATE is required: this gateway composes the one-time-code "
+                "message itself, and there is no safe default for the brand it names"
+            )
+        for placeholder in ("{code}", "{minutes}"):
+            if placeholder not in template:
+                raise ValueError(f"SMS_VERIFICATION_TEMPLATE must contain {placeholder}")
+
+        rendered = template.format(code="0" * MAX_CODE_LENGTH, minutes=MAX_EXPIRY_MINUTES)
+        segments = MessageBody(rendered).segments
+        if segments.encoding is not Encoding.GSM7:
+            raise ValueError(
+                "SMS_VERIFICATION_TEMPLATE must stay in the GSM-7 alphabet: one accented or "
+                "otherwise non-GSM character halves the segment size and doubles the cost of "
+                f"every code sent (got {segments.encoding.value})"
+            )
+        if segments.segment_count > 1:
+            raise ValueError(
+                "SMS_VERIFICATION_TEMPLATE must render into a single segment at its longest "
+                f"substitution ({len(rendered)} characters, {segments.segment_count} segments)"
+            )
+        return self
+
+    @model_validator(mode="after")
+    def _validate_verification_limits(self) -> Self:
+        if self.verification_max_per_10_min < 1 or self.verification_max_per_hour < 1:
+            raise ValueError("SMS_VERIFICATION_MAX_* must be at least 1")
+        if self.verification_max_per_hour < self.verification_max_per_10_min:
+            raise ValueError(
+                "SMS_VERIFICATION_MAX_PER_HOUR below SMS_VERIFICATION_MAX_PER_10_MIN makes the "
+                "short window unreachable, which is not a configuration anyone means"
             )
         return self
 

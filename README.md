@@ -88,6 +88,9 @@ Prefix `SMS_`. Copy `.env.example` to `.env` (never committed).
 | `SMS_PRICE_PER_SEGMENT_USD` | yes | per-segment price used for the estimated cost |
 | `SMS_PROVIDER` | no (fake) | `fake` (dev/tests), `twilio` or `aws` |
 | `SMS_ALLOWED_COUNTRY_CODES` | no (`[1]`) | destination calling codes served; `[1,55]` adds Brazil (D-026) |
+| `SMS_VERIFICATION_TEMPLATE` | **yes** | body of the one-time code, composed here and not by the caller. Needs `{code}` and `{minutes}`, must stay GSM-7 and render into one segment at its longest substitution — the boot refuses otherwise, in **every** process (D-032) |
+| `SMS_VERIFICATION_MAX_PER_10_MIN` | no (5) | per-destination ceiling for verifications, short window |
+| `SMS_VERIFICATION_MAX_PER_HOUR` | no (15) | per-destination ceiling for verifications, long window |
 | `SMS_PRICE_PER_SEGMENT_USD_BY_COUNTRY` | yes for non-US | JSON `{"55":"0.03"}` — required for every allowed non-US country |
 | `SMS_QUIET_HOURS_OVERRIDES` | no | per-country window override; defaults are US 8–21, BR 9–22 with Sundays closed |
 | `SMS_DISPATCH_MAX_RETRIES` | no (5) | retries on transient provider errors |

@@ -9,6 +9,11 @@ from pydantic import ValidationError
 from sms.config.metrics import metrics_config
 from sms.config.settings import Settings
 
+VERIFICATION_TEMPLATE = (
+    "{code} is your Acme verification code. It expires in {minute"
+    "s} minutes. Do not share it. Reply STOP to opt out."
+)
+
 
 def make_settings(**overrides: Any) -> Settings:
     values: dict[str, Any] = {
@@ -20,6 +25,7 @@ def make_settings(**overrides: Any) -> Settings:
         "from_numbers": ["+14155552672"],
         "default_from_number": "+14155552672",
         "price_per_segment_usd": Decimal("0.0079"),
+        "verification_template": VERIFICATION_TEMPLATE,
     }
     values.update(overrides)
     return Settings(**values)
