@@ -11,7 +11,7 @@ from sms.adapters.outbound.persistence.models import (
     ProviderStatusEventRow,
 )
 from sms.domain.model.body import Encoding, MessageBody
-from sms.domain.model.consent import ConsentChannel, ConsentEvent, ConsentKind
+from sms.domain.model.consent import ConsentEvent
 from sms.domain.model.ids import IdempotencyKey, MessageId
 from sms.domain.model.inbound import InboundMessage
 from sms.domain.model.message import Message, MessageStatus
@@ -104,24 +104,6 @@ def consent_event_to_row(event: ConsentEvent, created_at: datetime) -> ConsentEv
         subject_ref=event.subject_ref,
         subject_ip=event.subject_ip,
         subject_user_agent=event.subject_user_agent,
-    )
-
-
-def row_to_consent_event(row: ConsentEventRow) -> ConsentEvent:
-    """The read side of the trail. ``created_at`` is not carried back: it is the infrastructure
-    write-stamp, not part of the domain event, and the trail is ordered by ``occurred_at`` with
-    it only as a tie-break."""
-    return ConsentEvent(
-        id=row.id,
-        phone_number=PhoneNumber(row.phone_number),
-        kind=ConsentKind(row.kind),
-        channel=ConsentChannel(row.channel),
-        consent_text=row.consent_text,
-        actor=row.actor,
-        occurred_at=row.occurred_at,
-        subject_ref=row.subject_ref,
-        subject_ip=row.subject_ip,
-        subject_user_agent=row.subject_user_agent,
     )
 
 

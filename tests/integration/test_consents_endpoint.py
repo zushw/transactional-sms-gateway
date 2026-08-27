@@ -9,9 +9,11 @@ from fastapi.testclient import TestClient
 from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
 
+import sms.application.get_consent as get_consent_module
 import sms.application.register_consent as register_consent_module
 from sms.adapters.outbound.persistence.models import ConsentEventRow
-from tests.integration.conftest import TEST_API_KEY
+from sms.application.get_consent import TRAIL_LIMIT
+from tests.integration.conftest import TEST_API_KEY, TEST_SERVICE
 from tests.integration.test_send_endpoint import closed_window_zone, post_message
 from tests.unit.helpers import capture_module_events
 
@@ -428,3 +430,45 @@ class TestConsentLookup:
 
     def test_requires_auth(self, client: TestClient) -> None:
         assert client.get("/v1/consents/+14155554008").status_code == 401
+
+    def test_a_trail_longer_than_the_cap_says_it_was_truncated(self, client: TestClient) -> None:
+        # RegisterConsent does not deduplicate, so a caller re-affirming consent per login walks
+        # past the cap. What falls off is the *oldest* event -- the original opt-in grant, which
+        # is the one a contestation asks for -- so a truncated trail must not look complete.
+        phone = "+14155554010"
+        for _ in range(TRAIL_LIMIT + 3):
+            assert grant(client, phone).status_code == 201
+
+        payload = lookup(client, phone, include_trail="true").json()
+        assert payload["truncated"] is True
+        assert len(payload["trail"]) == TRAIL_LIMIT
+
+    def test_a_short_trail_is_not_marked_truncated(self, client: TestClient) -> None:
+        phone = "+14155554011"
+        assert grant(client, phone).status_code == 201
+        assert lookup(client, phone, include_trail="true").json()["truncated"] is False
+
+    def test_truncated_is_false_when_the_trail_was_not_requested(self, client: TestClient) -> None:
+        phone = "+14155554012"
+        assert grant(client, phone).status_code == 201
+        payload = lookup(client, phone).json()
+        assert payload["trail"] is None
+        assert payload["truncated"] is False
+
+    def test_the_read_is_recorded_with_who_made_it(
+        self, client: TestClient, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # The write paths log an actor; without this the read is the only way to learn a number's
+        # consent state that leaves no trace at all.
+        logs = capture_module_events(monkeypatch, get_consent_module)
+        assert lookup(client, "+14155554013").status_code == 200
+
+        [line] = [entry for entry in logs if entry.get("event") == "consent_read"]
+        assert line["actor"] == TEST_SERVICE
+        assert line["status"] == "none"
+        assert line["include_trail"] is False
+        # Not asserted here: that the number comes out masked. capture_module_events swaps in a
+        # logger with its own processor chain, which does not carry the PII mask, so an assertion
+        # about masking in this harness would be about the harness. The mask over this field is
+        # pinned in tests/unit/test_logging_masking.py, where the processor is called directly.
+        assert line["phone"] == "+14155554013"

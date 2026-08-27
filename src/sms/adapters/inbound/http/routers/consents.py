@@ -186,6 +186,11 @@ class ConsentStateResponse(BaseModel):
         f"for; `[]` means it was and there is nothing. At most {TRAIL_LIMIT} events, newest "
         "first."
     )
+    truncated: bool = Field(
+        description="True when the number has more events than the trail carries. The cap keeps "
+        "the newest, so what is missing is the oldest — including the original opt-in grant. "
+        "False whenever the trail was not requested."
+    )
 
 
 @router.get(
@@ -214,12 +219,13 @@ def get_consent(
     exists so a caller can show an opt-in control instead of an error, not to skip the error.
     """
     view = components.get_consent_use_case().execute(
-        phone=phone_number, include_trail=include_trail
+        phone=phone_number, actor=requester, include_trail=include_trail
     )
     return ConsentStateResponse(
         phone_number=view.phone_number.value,
         status=view.status.value,
         occurred_at=view.occurred_at,
+        truncated=view.truncated,
         trail=(
             None
             if view.trail is None

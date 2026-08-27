@@ -18,7 +18,6 @@ from sms.adapters.outbound.persistence.mappers import (
     inbound_to_row,
     message_to_row,
     provider_event_to_row,
-    row_to_consent_event,
     row_to_message,
 )
 from sms.adapters.outbound.persistence.models import (
@@ -26,7 +25,13 @@ from sms.adapters.outbound.persistence.models import (
     InboundMessageRow,
     MessageRow,
 )
-from sms.domain.model.consent import ConsentEvent, ConsentStatus
+from sms.domain.model.consent import (
+    ConsentChannel,
+    ConsentEvent,
+    ConsentKind,
+    ConsentStatus,
+    ConsentTrailEntry,
+)
 from sms.domain.model.ids import IdempotencyKey, MessageId
 from sms.domain.model.inbound import InboundMessage
 from sms.domain.model.message import Message, MessageStatus
@@ -139,14 +144,31 @@ class PostgresConsentRepository:
             return ConsentStatus.NONE
         return ConsentStatus(kind)
 
-    def trail(self, phone: PhoneNumber, limit: int) -> list[ConsentEvent]:
+    def trail(self, phone: PhoneNumber, limit: int) -> list[ConsentTrailEntry]:
+        # Four columns, not the row: the consent text and the three subject columns are never
+        # loaded, so nothing downstream can leak them and no write invariant is re-checked on a
+        # read (D-031 — reading consent answers 200 with `none`, and the trail carries metadata
+        # only).
         stmt = (
-            select(ConsentEventRow)
+            select(
+                ConsentEventRow.kind,
+                ConsentEventRow.channel,
+                ConsentEventRow.actor,
+                ConsentEventRow.occurred_at,
+            )
             .where(ConsentEventRow.phone_number == phone.value)
             .order_by(ConsentEventRow.occurred_at.desc(), ConsentEventRow.created_at.desc())
             .limit(limit)
         )
-        return [row_to_consent_event(row) for row in self._session.scalars(stmt)]
+        return [
+            ConsentTrailEntry(
+                kind=ConsentKind(kind),
+                channel=ConsentChannel(channel),
+                actor=actor,
+                occurred_at=occurred_at,
+            )
+            for kind, channel, actor, occurred_at in self._session.execute(stmt)
+        ]
 
 
 class PostgresProviderEventRepository:

@@ -135,8 +135,8 @@ curl -s "http://localhost:8000/v1/consents/%2B14155552671?include_trail=true"   
 ```
 
 A number with no trail answers `200` with `status: "none"` — never `404`. The trail is metadata
-only, and the lookup does **not** replace handling `422` on send: consent can be revoked in
-between.
+only, capped at 50 newest-first with `truncated: true` when older events were hidden, and the
+lookup does **not** replace handling `422` on send: consent can be revoked in between.
 
 `POST /v1/consents` also takes three optional fields recording **who** consented, as opposed to
 which service reported it — `subject_ref` (an identifier in the caller's own namespace, opaque

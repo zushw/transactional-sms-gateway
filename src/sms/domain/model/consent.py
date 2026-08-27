@@ -37,6 +37,30 @@ class InvalidConsentEventError(DomainError):
 
 
 @dataclass(frozen=True, slots=True)
+class ConsentTrailEntry:
+    """A trail event as it is read back, which is deliberately narrower than how it is written.
+
+    No ``consent_text`` and no subject, and that is structural rather than a serialisation
+    choice. Two reasons, both about failure modes rather than taste:
+
+    - ``ConsentEvent.__post_init__`` enforces *write* invariants — a grant must carry the text
+      shown at opt-in. Re-running those while reading turns one malformed historical row into a
+      permanent error for that number, on a route whose whole job is answering questions about
+      it, while the consent gate beside it keeps working because it reads a single column.
+    - What is never loaded cannot be serialised by accident. D-031 (reading consent answers 200
+      with `none`, and the trail carries metadata only) withholds the text and the subject; doing
+      it here makes that a property of the query instead of a property of whoever writes the
+      response next.
+    """
+
+    kind: ConsentKind
+    channel: ConsentChannel
+    # Calling service, or "inbound:<provider_sid>" for keyword-driven events.
+    actor: str
+    occurred_at: datetime
+
+
+@dataclass(frozen=True, slots=True)
 class ConsentEvent:
     id: uuid.UUID
     phone_number: PhoneNumber

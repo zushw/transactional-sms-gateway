@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Protocol
 
-from sms.domain.model.consent import ConsentEvent, ConsentStatus
+from sms.domain.model.consent import ConsentEvent, ConsentStatus, ConsentTrailEntry
 from sms.domain.model.ids import IdempotencyKey, MessageId
 from sms.domain.model.inbound import InboundMessage
 from sms.domain.model.message import Message
@@ -56,7 +56,7 @@ class ConsentRepository(Protocol):
 
     def current_status(self, phone: PhoneNumber) -> ConsentStatus: ...
 
-    def trail(self, phone: PhoneNumber, limit: int) -> list[ConsentEvent]:
+    def trail(self, phone: PhoneNumber, limit: int) -> list[ConsentTrailEntry]:
         """The number's events, most recent first, capped at ``limit``.
 
         Same ordering as ``current_status``, which is what lets a caller that asks for both

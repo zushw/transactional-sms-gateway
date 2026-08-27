@@ -1,6 +1,7 @@
 import uuid
 from datetime import UTC, datetime, timedelta
 
+from sqlalchemy import text
 from sqlalchemy.orm import Session, sessionmaker
 
 from sms.adapters.outbound.persistence.models import ConsentEventRow
@@ -10,6 +11,7 @@ from sms.domain.model.consent import (
     ConsentEvent,
     ConsentKind,
     ConsentStatus,
+    ConsentTrailEntry,
 )
 from sms.domain.model.phone import PhoneNumber
 
@@ -170,11 +172,15 @@ def test_trail_is_empty_for_a_number_with_no_events(
         assert uow.consents.trail(OTHER_PHONE, limit=50) == []
 
 
-def test_trail_carries_the_subject_back_out_of_the_row(
+def test_the_trail_cannot_carry_the_text_or_the_subject(
     session_factory: sessionmaker[Session],
 ) -> None:
-    # The reverse mapper had no consumer until now, so this is the first thing that proves the
-    # subject columns survive the round trip as domain values rather than as raw strings.
+    """The withholding of D-031 is a property of the query, not of the serializer.
+
+    The row has a consent text, a reference, an address and a user-agent; what comes back has
+    four fields and no way to express any of them. A future response writer cannot leak what was
+    never loaded.
+    """
     event = ConsentEvent(
         id=uuid.uuid4(),
         phone_number=PHONE,
@@ -192,10 +198,37 @@ def test_trail_carries_the_subject_back_out_of_the_row(
         uow.commit()
 
     with SqlAlchemyUnitOfWork(session_factory) as uow:
-        [restored] = uow.consents.trail(PHONE, limit=50)
+        [entry] = uow.consents.trail(PHONE, limit=50)
 
-    assert restored.phone_number == PHONE
-    assert restored.channel is ConsentChannel.API
-    assert restored.actor == "orders-service"
-    assert restored.subject_ref == "user:42"
-    assert restored.subject_ip == "203.0.113.7"
+    assert entry.kind is ConsentKind.GRANTED
+    assert entry.channel is ConsentChannel.API
+    assert entry.actor == "orders-service"
+    assert entry.occurred_at == NOW
+    # Pinned by name, not by shape: renaming a field must break this rather than widen it.
+    assert set(ConsentTrailEntry.__slots__) == {"kind", "channel", "actor", "occurred_at"}
+
+
+def test_a_grant_with_no_text_is_readable_even_though_it_is_unwritable(
+    session_factory: sessionmaker[Session],
+) -> None:
+    """`consent_text` is nullable and the domain forbids a grant without it, so such a row can
+    only arrive from outside the application. Reading must still work: rebuilding the write
+    entity here would raise on that row and turn the lookup into a permanent error for that
+    number, while the consent gate beside it kept answering from a single column."""
+    with session_factory() as session:
+        session.execute(
+            text(
+                "INSERT INTO consent_events "
+                "(id, phone_number, kind, channel, consent_text, actor, occurred_at, created_at) "
+                "VALUES (:id, :phone, 'granted', 'api', NULL, 'legacy-import', :ts, :ts)"
+            ),
+            {"id": uuid.uuid4(), "phone": OTHER_PHONE.value, "ts": NOW},
+        )
+        session.commit()
+
+    with SqlAlchemyUnitOfWork(session_factory) as uow:
+        [entry] = uow.consents.trail(OTHER_PHONE, limit=50)
+        assert uow.consents.current_status(OTHER_PHONE) is ConsentStatus.GRANTED
+
+    assert entry.actor == "legacy-import"
+    assert entry.kind is ConsentKind.GRANTED
