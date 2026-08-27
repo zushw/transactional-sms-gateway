@@ -8,6 +8,7 @@ from pydantic import ValidationError
 
 from sms.config.metrics import metrics_config
 from sms.config.settings import Settings
+from sms.domain.model.body import MessageBody
 
 VERIFICATION_TEMPLATE = (
     "{code} is your Acme verification code. It expires in {minute"
@@ -127,3 +128,61 @@ class TestMetricsLogLevelGuard:
         during the incident it existed to catch."""
         assert make_settings().metrics_enabled is True
         assert make_settings().metrics_namespace == "SmsGateway"
+
+
+class TestVerificationTemplate:
+    """The template is the one setting whose wrong value costs money on every message."""
+
+    def test_a_valid_template_is_accepted(self) -> None:
+        assert make_settings().verification_template == VERIFICATION_TEMPLATE
+
+    def test_a_missing_template_refuses_to_boot(self) -> None:
+        with pytest.raises(ValidationError, match="SMS_VERIFICATION_TEMPLATE is required"):
+            make_settings(verification_template=None)
+
+    @pytest.mark.parametrize(
+        "template",
+        [
+            "Your code is 123456. Expires in {minutes} minutes.",
+            "{code} is your code. It expires soon.",
+        ],
+    )
+    def test_a_missing_placeholder_refuses_to_boot(self, template: str) -> None:
+        with pytest.raises(ValidationError, match="must contain"):
+            make_settings(verification_template=template)
+
+    def test_an_accented_template_refuses_to_boot(self) -> None:
+        # One accent switches the encoding to UCS-2, which halves the segment and doubles the
+        # cost of every code sent. This is the check that pays for itself.
+        with pytest.raises(ValidationError, match="GSM-7"):
+            make_settings(verification_template="{code} é seu código. Expira em {minutes} minutos.")
+
+    def test_a_template_that_needs_two_segments_refuses_to_boot(self) -> None:
+        with pytest.raises(ValidationError, match="single segment"):
+            make_settings(verification_template="{code} {minutes} " + "x" * 200)
+
+    def test_a_template_that_only_fits_the_short_expiry_refuses_to_boot(self) -> None:
+        """The worst case is what is checked, not a convenient one.
+
+        This template renders inside one segment for "10 minutes" and past it for the longest
+        expiry the route admits. Validating the convenient substitution would ship it and fail
+        on a Tuesday, in production, for whichever flow uses the long expiry.
+        """
+        # 148 puts the short substitution at 158 characters and the longest at 164: one segment
+        # and two, on either side of the 160-character boundary.
+        padding = "x" * 148
+        template = "{code} {minutes} " + padding
+        assert MessageBody(template.format(code="123456", minutes="10")).segments.segment_count == 1
+        with pytest.raises(ValidationError, match="single segment"):
+            make_settings(verification_template=template)
+
+
+class TestVerificationLimits:
+    def test_an_hourly_ceiling_below_the_short_one_refuses_to_boot(self) -> None:
+        with pytest.raises(ValidationError, match="unreachable"):
+            make_settings(verification_max_per_10_min=15, verification_max_per_hour=5)
+
+    @pytest.mark.parametrize("field", ["verification_max_per_10_min", "verification_max_per_hour"])
+    def test_a_ceiling_below_one_refuses_to_boot(self, field: str) -> None:
+        with pytest.raises(ValidationError, match="at least 1"):
+            make_settings(**{field: 0})
