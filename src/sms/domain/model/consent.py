@@ -54,10 +54,15 @@ class ConsentEvent:
     # which address — and when a caller keeps no consent table of its own, this trail is the
     # only place that answer can exist.
     #
-    # All three are opaque here: the gateway stores them and never parses or interprets them,
-    # which is what keeps it from being coupled to any one caller's identity model. Length is
-    # capped at the HTTP edge rather than validated here, because the only writer is that edge —
-    # keyword consent (a START over SMS) has no subject at all and passes None.
+    # The domain stores all three verbatim and interprets none of them; what each one has to
+    # look like is decided at the HTTP edge, which is the only writer — keyword consent (a START
+    # over SMS) has no subject at all and passes None.
+    #
+    # "Opaque" is right for two of the three and wrong for the middle one. `subject_ref` lives in
+    # the caller's namespace, so validating its shape would couple this gateway to one caller's
+    # identity model while it serves several; a user-agent is free text by definition. An IP
+    # address has a universal format, so the edge validates it — a value that is not an address
+    # is not evidence, and nothing downstream would ever catch it.
     subject_ref: str | None = None
     subject_ip: str | None = None
     subject_user_agent: str | None = None

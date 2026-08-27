@@ -147,18 +147,19 @@ class TestConsentSubject:
             ).one()
             assert (row.subject_ref, row.subject_ip, row.subject_user_agent) == (None, None, None)
 
-    def test_an_oversized_subject_ip_is_rejected_rather_than_truncated(
-        self, client: TestClient
+    @pytest.mark.parametrize(
+        "chain",
+        [
+            # A two-hop chain is 25 characters. It fits inside the 45 a single IPv6 address
+            # needs, so a length check accepts it and the trail ends up holding something that
+            # is not an address. This case is the reason the field is validated, not measured.
+            "203.0.113.7, 198.51.100.4",
+            ", ".join(["203.0.113.7", "198.51.100.4", "192.0.2.11", "203.0.113.200"]),
+        ],
+    )
+    def test_a_forwarded_for_chain_is_rejected_at_any_length(
+        self, client: TestClient, chain: str
     ) -> None:
-        # What this pins is the *length* rule, and only that. 45 characters is one IPv6 address,
-        # so a value longer than that cannot be an address and is refused instead of being cut
-        # to something that is not one either.
-        #
-        # It does NOT pin "an X-Forwarded-For chain is rejected": a two-hop chain fits in 45
-        # characters and is accepted today. Closing that needs the field to be validated as an
-        # address rather than measured, which is an open contract question with the caller.
-        chain = ", ".join(["203.0.113.7", "198.51.100.4", "192.0.2.11", "203.0.113.200"])
-        assert len(chain) > 45
         response = self._grant_with_subject(client, "+14155552692", subject_ip=chain)
         # 400, not 422: this repo maps every request-validation failure to the single error
         # contract with code "validation_error".
@@ -167,6 +168,32 @@ class TestConsentSubject:
         # And the rejected value does not come back — the handler excludes "input" from the
         # error payload, which is what keeps an address out of the caller's own logs.
         assert chain not in response.text
+
+    @pytest.mark.parametrize("not_an_address", ["unknown", "localhost", "203.0.113.999", "-"])
+    def test_a_value_that_is_not_an_address_is_rejected(
+        self, client: TestClient, not_an_address: str
+    ) -> None:
+        # Placeholders are the quiet failure mode: they fit any length rule and read as data
+        # until someone needs the column to be evidence.
+        response = self._grant_with_subject(client, "+14155552696", subject_ip=not_an_address)
+        assert response.status_code == 400
+        assert response.json()["code"] == "validation_error"
+
+    def test_an_address_is_stored_in_its_canonical_form(
+        self, client: TestClient, session_factory: sessionmaker[Session]
+    ) -> None:
+        # Validation parses, so what lands in the column is the canonical rendering rather than
+        # whatever spelling the caller used. Two records of the same address then compare equal.
+        response = self._grant_with_subject(
+            client, "+14155552697", subject_ip="2001:0db8:0000:0000:0000:0000:0000:0001"
+        )
+        assert response.status_code == 201
+
+        with session_factory() as session:
+            row = session.scalars(
+                select(ConsentEventRow).where(ConsentEventRow.phone_number == "+14155552697")
+            ).one()
+            assert row.subject_ip == "2001:db8::1"
 
     def test_the_subject_never_reaches_the_log(
         self, client: TestClient, monkeypatch: pytest.MonkeyPatch

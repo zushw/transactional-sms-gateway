@@ -2,25 +2,62 @@
 
 from __future__ import annotations
 
+import ipaddress
 from datetime import datetime
 from typing import Annotated
 
 from fastapi import APIRouter, status
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, StringConstraints
 
 from sms.adapters.inbound.http.deps import Components, Requester
 from sms.adapters.inbound.http.schemas import ErrorResponse
 
 router = APIRouter(prefix="/v1/consents", tags=["consents"])
 
-# Widths of the three subject columns (migration 0004), declared once so the schema and the
-# table cannot drift apart. 128 for an opaque caller-side reference; 45 for the longest textual
-# IPv6 address, including the IPv4-mapped form.
+# The three subject columns of migration 0004, typed once so the schema and the table cannot
+# drift apart. All three strip surrounding whitespace and reject the empty result: without that,
+# "" and "   " persist as non-NULL and "no subject" ends up with two representations, so the
+# query looking for events that carry a subject finds ones that do not.
+
+# 128 for a reference in the caller's own namespace. Genuinely opaque — validating its shape
+# would couple this gateway to one caller's identity model while it serves several.
 SubjectRef = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=128)]
-SubjectIp = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=45)]
+
+
+def _one_ip_address(value: str) -> str:
+    """Reject anything that is not a single IP address, and store the canonical form.
+
+    Measuring the length is not enough, and that is the whole reason this exists. 45 characters
+    is the longest textual IPv6 address, so a longer value cannot be an address — but a short
+    `X-Forwarded-For` chain like "203.0.113.7, 198.51.100.4" is 25 characters and would pass a
+    length check, then sit in the trail looking like an address.
+
+    Nothing downstream reads this column, the table is never purged, and no alarm inspects
+    content: a wrong value here is written in silence and surfaces years later, in front of the
+    one reader who needed it to be right. So the field is validated, not measured.
+
+    Splitting a chain and keeping one hop is deliberately **not** done. Which hop is the client
+    depends on the caller's proxy topology and where its trust boundary sits; guessing wrong
+    records a different person's address as evidence. Reject, do not repair — a caller with no
+    clean address omits the field, which is what the keyword and backfill paths already do.
+    """
+    try:
+        return str(ipaddress.ip_address(value))
+    except ValueError:
+        raise ValueError(
+            "must be a single IP address (IPv4 or IPv6), not an X-Forwarded-For chain; "
+            "omit the field when no address is available"
+        ) from None
+
+
+SubjectIp = Annotated[
+    str, StringConstraints(strip_whitespace=True, min_length=1), AfterValidator(_one_ip_address)
+]
 # The column itself is unbounded Text: a truncated user-agent is corrupted evidence, so the
 # value is stored whole. This cap is not a functional limit — it sits far above any real
 # user-agent — but an unbounded field writing into a table that is never purged needs a ceiling.
+# Unlike the address, there is no format here to validate: a user-agent is free text by
+# definition.
 SubjectUserAgent = Annotated[
     str, StringConstraints(strip_whitespace=True, min_length=1, max_length=1024)
 ]
@@ -61,8 +98,10 @@ class RegisterConsentRequest(BaseModel):
     )
     subject_ip: SubjectIp | None = Field(
         default=None,
-        description="Address the acceptance came from. **One** address, not an "
-        "`X-Forwarded-For` chain. Send the resolved client address.",
+        description="Address the acceptance came from, validated: **one** IPv4 or IPv6 "
+        "address, never an `X-Forwarded-For` chain. Resolve the client address before "
+        "sending, and omit the field entirely when there is no clean one — a rejected value "
+        "fails the whole consent registration.",
     )
     subject_user_agent: SubjectUserAgent | None = Field(
         default=None,

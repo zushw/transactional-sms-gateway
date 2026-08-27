@@ -130,11 +130,12 @@ original result (no new send); a different payload returns `409`. Opt-out:
 
 `POST /v1/consents` also takes three optional fields recording **who** consented, as opposed to
 which service reported it — `subject_ref` (an identifier in the caller's own namespace, opaque
-here), `subject_ip` and `subject_user_agent` (D-030 — the consent trail records who consented, in
-three opaque columns). Omit them when there is no subject to name; consent granted by an SMS
-keyword has none. Two limits worth knowing before integrating: `subject_ip` holds **one** address
-and rejects an `X-Forwarded-For` chain, and an over-long value is answered with `400`
-`validation_error` rather than being truncated.
+here), `subject_ip` and `subject_user_agent` (D-030 — the consent trail records who consented,
+alongside which service reported it). Omit them when there is no subject to name; consent granted
+by an SMS keyword has none. Two things worth knowing before integrating: `subject_ip` is
+**validated** as a single IPv4/IPv6 address — an `X-Forwarded-For` chain is rejected at any length,
+so resolve the client address or omit the field — and every rejection is `400` `validation_error`,
+never a truncated value.
 
 ```bash
 curl -s -X POST http://localhost:8000/v1/consents \
