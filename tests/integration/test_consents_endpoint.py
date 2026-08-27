@@ -147,12 +147,16 @@ class TestConsentSubject:
             ).one()
             assert (row.subject_ref, row.subject_ip, row.subject_user_agent) == (None, None, None)
 
-    def test_a_forwarded_for_chain_is_rejected_rather_than_truncated(
+    def test_an_oversized_subject_ip_is_rejected_rather_than_truncated(
         self, client: TestClient
     ) -> None:
-        # 45 characters is one IPv6 address. A caller passing the whole X-Forwarded-For chain
-        # gets told, instead of having the origin silently cut to something that is not an
-        # address at all.
+        # What this pins is the *length* rule, and only that. 45 characters is one IPv6 address,
+        # so a value longer than that cannot be an address and is refused instead of being cut
+        # to something that is not one either.
+        #
+        # It does NOT pin "an X-Forwarded-For chain is rejected": a two-hop chain fits in 45
+        # characters and is accepted today. Closing that needs the field to be validated as an
+        # address rather than measured, which is an open contract question with the caller.
         chain = ", ".join(["203.0.113.7", "198.51.100.4", "192.0.2.11", "203.0.113.200"])
         assert len(chain) > 45
         response = self._grant_with_subject(client, "+14155552692", subject_ip=chain)
@@ -178,3 +182,29 @@ class TestConsentSubject:
         assert "203.0.113.7" not in rendered
         assert "Mozilla" not in rendered
         assert "user:12345" not in rendered
+
+    @pytest.mark.parametrize("blank", ["", "   "])
+    def test_a_blank_subject_is_rejected_rather_than_stored(
+        self, client: TestClient, blank: str
+    ) -> None:
+        # Without this, "" and "   " persist as non-NULL and "no subject" gets two
+        # representations, so the query looking for events that carry one finds events that
+        # do not.
+        response = self._grant_with_subject(client, "+14155552694", subject_ref=blank)
+        assert response.status_code == 400
+        assert response.json()["code"] == "validation_error"
+
+    def test_surrounding_whitespace_is_stripped_before_storing(
+        self, client: TestClient, session_factory: sessionmaker[Session]
+    ) -> None:
+        response = self._grant_with_subject(
+            client, "+14155552695", subject_ref="  user:12345  ", subject_ip=" 203.0.113.7 "
+        )
+        assert response.status_code == 201
+
+        with session_factory() as session:
+            row = session.scalars(
+                select(ConsentEventRow).where(ConsentEventRow.phone_number == "+14155552695")
+            ).one()
+            assert row.subject_ref == "user:12345"
+            assert row.subject_ip == "203.0.113.7"

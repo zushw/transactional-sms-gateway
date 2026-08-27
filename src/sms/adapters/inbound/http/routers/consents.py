@@ -3,14 +3,27 @@
 from __future__ import annotations
 
 from datetime import datetime
+from typing import Annotated
 
 from fastapi import APIRouter, status
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
 from sms.adapters.inbound.http.deps import Components, Requester
 from sms.adapters.inbound.http.schemas import ErrorResponse
 
 router = APIRouter(prefix="/v1/consents", tags=["consents"])
+
+# Widths of the three subject columns (migration 0004), declared once so the schema and the
+# table cannot drift apart. 128 for an opaque caller-side reference; 45 for the longest textual
+# IPv6 address, including the IPv4-mapped form.
+SubjectRef = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=128)]
+SubjectIp = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=45)]
+# The column itself is unbounded Text: a truncated user-agent is corrupted evidence, so the
+# value is stored whole. This cap is not a functional limit — it sits far above any real
+# user-agent — but an unbounded field writing into a table that is never purged needs a ceiling.
+SubjectUserAgent = Annotated[
+    str, StringConstraints(strip_whitespace=True, min_length=1, max_length=1024)
+]
 
 
 class RegisterConsentRequest(BaseModel):
@@ -34,28 +47,28 @@ class RegisterConsentRequest(BaseModel):
         min_length=1,
         description="Exact text shown to the end user at opt-in (kept for audit)",
     )
-    # Opaque to this gateway: stored and returned, never parsed. That is what lets it serve
-    # several callers without adopting any one of their identity models.
-    subject_ref: str | None = Field(
+    # Opaque to this gateway: stored, never parsed. That is what lets it serve several callers
+    # without adopting any one of their identity models.
+    #
+    # All three strip surrounding whitespace and reject the empty result. Without that, "" and
+    # "   " persist as non-NULL and "no subject" ends up with two representations, so the query
+    # that looks for events carrying a subject reports ones that do not.
+    subject_ref: SubjectRef | None = Field(
         default=None,
-        max_length=128,
         description="Who consented, in the caller's own namespace (e.g. `user:12345`). "
         "Opaque here. Omit it when there is no subject to name — consent granted by an SMS "
         "keyword has none.",
     )
-    subject_ip: str | None = Field(
+    subject_ip: SubjectIp | None = Field(
         default=None,
-        max_length=45,
         description="Address the acceptance came from. **One** address, not an "
-        "`X-Forwarded-For` chain: the limit is the longest textual IPv6 form, so a chain is "
-        "rejected. Send the resolved client address.",
+        "`X-Forwarded-For` chain. Send the resolved client address.",
     )
-    subject_user_agent: str | None = Field(
+    subject_user_agent: SubjectUserAgent | None = Field(
         default=None,
-        max_length=512,
-        description="User-agent of the browser that displayed the checkbox. Stored whole; "
-        "the limit exists so a caller is told it sent too much rather than having the value "
-        "silently cut.",
+        description="User-agent of the browser that displayed the checkbox. Stored whole — "
+        "truncating it would corrupt the evidence it exists to be. The limit is an abuse "
+        "guard on a table that is never purged, set far above any real user-agent.",
     )
 
 

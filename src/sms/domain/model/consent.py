@@ -54,8 +54,8 @@ class ConsentEvent:
     # which address — and when a caller keeps no consent table of its own, this trail is the
     # only place that answer can exist.
     #
-    # All three are opaque here: the gateway stores and returns them, never parses or interprets
-    # them, which is what keeps it from being coupled to any one caller's identity model. Length is
+    # All three are opaque here: the gateway stores them and never parses or interprets them,
+    # which is what keeps it from being coupled to any one caller's identity model. Length is
     # capped at the HTTP edge rather than validated here, because the only writer is that edge —
     # keyword consent (a START over SMS) has no subject at all and passes None.
     subject_ref: str | None = None
