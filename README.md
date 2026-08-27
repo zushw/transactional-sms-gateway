@@ -43,6 +43,7 @@ With `SMS_PROVIDER=aws`, add the events consumer: `docker compose --profile aws 
 |---|---|---|
 | `POST /v1/messages` | API key | accepts a send (202; 200 on idempotent replay; 400/401/409/422) |
 | `GET /v1/messages/{id}` | API key | full status, including provider SID and carrier error code |
+| `POST /v1/verifications` | API key | sends a one-time code without prior consent; body composed here (202/200; 400/401/409/422/429/503) |
 | `POST /v1/consents` | API key | records consent (append-only auditable trail) |
 | `DELETE /v1/consents/{phone}` | API key | revokes immediately and cancels pending messages |
 | `GET /v1/consents/{phone}` | API key | current status (`granted`/`revoked`/`none`) and, with `?include_trail=true`, the trail |
