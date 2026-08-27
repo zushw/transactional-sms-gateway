@@ -48,6 +48,19 @@ class ConsentEvent:
     # Calling service name, or "inbound:<provider_sid>" for keyword-driven events.
     actor: str
     occurred_at: datetime
+    # Who consented, as opposed to which service recorded it. `actor` answers the second question
+    # and cannot answer the first: it holds the caller's service name, so every event registered
+    # through the API carries the same value. A TCPA contestation asks which person clicked, from
+    # which address — and when a caller keeps no consent table of its own, this trail is the
+    # only place that answer can exist.
+    #
+    # All three are opaque here: the gateway stores and returns them, never parses or interprets
+    # them, which is what keeps it from being coupled to any one caller's identity model. Length is
+    # capped at the HTTP edge rather than validated here, because the only writer is that edge —
+    # keyword consent (a START over SMS) has no subject at all and passes None.
+    subject_ref: str | None = None
+    subject_ip: str | None = None
+    subject_user_agent: str | None = None
 
     def __post_init__(self) -> None:
         if not self.actor.strip():
