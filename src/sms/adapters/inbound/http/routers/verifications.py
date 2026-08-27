@@ -22,14 +22,14 @@ from sms.adapters.inbound.http.deps import Components, Requester
 from sms.adapters.inbound.http.routers.messages import AcceptedMessageResponse, cost_of, segments_of
 from sms.adapters.inbound.http.schemas import ErrorResponse
 from sms.application.send_verification import SendVerificationCommand
+from sms.config.settings import MAX_CODE_LENGTH, MAX_EXPIRY_MINUTES
 
 router = APIRouter(prefix="/v1/verifications", tags=["verifications"])
 
-# Bounds mirrored in config.settings, where the template is rendered at its longest substitution
-# to prove it still fits one segment.
+# Imported, not repeated: the boot-time check renders the template at exactly these bounds to
+# prove it still fits one segment. Two copies would let this one be raised on its own, leaving
+# that check validating a narrower worst case and doubling the cost of every code it then sends.
 MIN_CODE_LENGTH = 4
-MAX_CODE_LENGTH = 10
-MAX_EXPIRY_MINUTES = 1440
 
 
 class SendVerificationRequest(BaseModel):

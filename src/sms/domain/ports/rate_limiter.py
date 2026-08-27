@@ -39,3 +39,13 @@ class VerificationThrottle(Protocol):
         must not guess a fallback answer — see the error's own reasoning.
         """
         ...
+
+    def release(self, number: PhoneNumber) -> None:
+        """Give back a slot consumed for a send that never happened.
+
+        The ceiling is taken before the accept path runs, so a request the accept path then
+        refuses — an unknown sender number, a revocation, a country not served — would otherwise
+        spend a real person's budget on the caller's mistake. Best effort by design: failing to
+        refund must not turn a 400 into a 500, and the slot expires with its window anyway.
+        """
+        ...

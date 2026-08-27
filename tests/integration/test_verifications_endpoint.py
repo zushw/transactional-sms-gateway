@@ -299,3 +299,41 @@ class TestObservability:
         assert response.json()["code"] == "verification_unavailable"
         assert [entry for entry in logs if entry.get("event") == "verification_unavailable"]
         assert METRIC_SPECS["verification_unavailable"][0].name == "VerificationsUnavailable"
+
+
+class TestTheCeilingIsNotSpentOnRefusals:
+    """The ceiling is taken before the accept path runs, so anything the accept path then refuses
+    has to give the slot back. Otherwise one typo in the caller's configuration locks a real
+    person out of signing up for ten minutes."""
+
+    def test_an_unknown_sender_number_does_not_spend_the_destination_budget(
+        self, client: TestClient
+    ) -> None:
+        phone = "+14155556050"
+        for _ in range(8):
+            refused = verify(client, phone, from_number="+14155550000")
+            assert refused.status_code == 400
+            assert refused.json()["code"] == "unknown_from_number"
+
+        # Eight refusals cost nothing: the five real attempts are all still there.
+        assert [verify(client, phone).status_code for _ in range(5)] == [202] * 5
+        assert verify(client, phone).status_code == 429
+
+    def test_a_country_not_served_does_not_spend_the_budget(self, client: TestClient) -> None:
+        for _ in range(8):
+            assert verify(client, "+5511999997777").status_code == 400
+
+        assert [verify(client, "+14155556051").status_code for _ in range(5)] == [202] * 5
+
+    def test_a_revoked_destination_does_not_spend_its_own_budget(self, client: TestClient) -> None:
+        phone = "+14155556052"
+        assert grant(client, phone).status_code == 201
+        assert revoke(client, phone).status_code == 204
+
+        for _ in range(8):
+            assert verify(client, phone).status_code == 422
+
+        # Re-granting has to leave the ceiling untouched by those refusals.
+        assert grant(client, phone).status_code == 201
+        assert [verify(client, phone).status_code for _ in range(5)] == [202] * 5
+        assert verify(client, phone).status_code == 429

@@ -186,3 +186,13 @@ class TestVerificationLimits:
     def test_a_ceiling_below_one_refuses_to_boot(self, field: str) -> None:
         with pytest.raises(ValidationError, match="at least 1"):
             make_settings(**{field: 0})
+
+    def test_an_unknown_placeholder_refuses_to_boot_legibly(self) -> None:
+        # A KeyError here would kill every process at boot with a bare traceback: pydantic wraps
+        # ValueError into a ValidationError naming the setting, and wraps nothing else.
+        with pytest.raises(ValidationError, match="placeholder this gateway does not fill"):
+            make_settings(verification_template="{code} is your {brand} code, {minutes} min")
+
+    def test_a_template_the_domain_rejects_refuses_to_boot_legibly(self) -> None:
+        with pytest.raises(ValidationError, match="does not render a valid body"):
+            make_settings(verification_template="{code} {minutes} " + "x" * 2000)

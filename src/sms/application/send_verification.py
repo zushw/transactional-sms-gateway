@@ -82,6 +82,7 @@ class SendVerification:
         # network failure with the same key, so charging the ceiling for each attempt would let
         # a flaky connection lock a person out of signing up — and a replay is a read of a
         # decision already taken, not a new send (D-013).
+        consumed = False
         if not self._is_replay(command.idempotency_key):
             try:
                 decision = self._throttle.try_consume(number)
@@ -106,8 +107,24 @@ class SendVerification:
                     "Too many verification codes for this destination",
                     {"retry_after_seconds": decision.retry_after_seconds},
                 )
+            consumed = True
 
-        result = self._send_message.execute(send)
+        try:
+            result = self._send_message.execute(send)
+        except Exception:
+            # The ceiling was taken before the accept path ran, so a refusal there — an unknown
+            # sender number, a revocation, a country not served — would otherwise spend a real
+            # person's budget on a mistake that was never their own. A caller with one typo in
+            # from_number could lock a user out of signing up for ten minutes.
+            self._release_if_consumed(consumed, number)
+            raise
+
+        if consumed and not result.created:
+            # It was a replay after all: two concurrent requests under the same key both passed
+            # the replay check, and only one of them created anything. The other gives its slot
+            # back rather than charging twice for one message.
+            self._throttle.release(number)
+
         _logger.info(
             "verification_accepted",
             message_id=str(result.message.id),
@@ -120,3 +137,7 @@ class SendVerification:
     def _is_replay(self, idempotency_key: str) -> bool:
         with self._uow as uow:
             return uow.messages.get_by_idempotency_key(IdempotencyKey(idempotency_key)) is not None
+
+    def _release_if_consumed(self, consumed: bool, number: PhoneNumber) -> None:
+        if consumed:
+            self._throttle.release(number)

@@ -11,6 +11,7 @@ from pydantic import BaseModel, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from sms.config.logging import resolve_log_level
+from sms.domain.errors import InvalidMessageBodyError
 from sms.domain.model.body import Encoding, MessageBody
 from sms.domain.model.phone import US_COUNTRY_CODE, PhoneNumber
 from sms.domain.model.quiet_hours import QuietHoursPolicy
@@ -215,8 +216,24 @@ class Settings(BaseSettings):
             if placeholder not in template:
                 raise ValueError(f"SMS_VERIFICATION_TEMPLATE must contain {placeholder}")
 
-        rendered = template.format(code="0" * MAX_CODE_LENGTH, minutes=MAX_EXPIRY_MINUTES)
-        segments = MessageBody(rendered).segments
+        # Everything below has to come back as ValueError: pydantic converts that into a
+        # ValidationError naming the setting, and converts nothing else. A KeyError from an
+        # unknown placeholder, or the domain's own rejection of an over-long body, would
+        # otherwise kill every process at boot with a bare traceback — the opposite of the
+        # legible refusal this validator exists to give.
+        try:
+            rendered = template.format(code="0" * MAX_CODE_LENGTH, minutes=MAX_EXPIRY_MINUTES)
+        except (KeyError, IndexError) as exc:
+            raise ValueError(
+                f"SMS_VERIFICATION_TEMPLATE has a placeholder this gateway does not fill: {exc}. "
+                "Only {code} and {minutes} are substituted"
+            ) from exc
+        try:
+            segments = MessageBody(rendered).segments
+        except InvalidMessageBodyError as exc:
+            raise ValueError(
+                f"SMS_VERIFICATION_TEMPLATE does not render a valid body: {exc}"
+            ) from exc
         if segments.encoding is not Encoding.GSM7:
             raise ValueError(
                 "SMS_VERIFICATION_TEMPLATE must stay in the GSM-7 alphabet: one accented or "

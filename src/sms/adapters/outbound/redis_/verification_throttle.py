@@ -20,12 +20,26 @@ from __future__ import annotations
 
 from typing import cast
 
+import structlog
 from redis import Redis
 from redis.exceptions import RedisError
 
 from sms.domain.errors import VerificationUnavailableError
 from sms.domain.model.phone import PhoneNumber
 from sms.domain.ports.rate_limiter import ThrottleDecision
+
+# Never below zero: a refund without a matching consume would hand out free budget, and the
+# script is the only place that can guarantee the pair stays consistent.
+_RELEASE_LUA = """
+for i = 1, 2 do
+  if tonumber(redis.call('GET', KEYS[i]) or '0') > 0 then
+    redis.call('DECR', KEYS[i])
+  end
+end
+return 1
+"""
+
+_logger = structlog.get_logger(__name__)
 
 _KEY_PREFIX = "verify:"
 SHORT_WINDOW_SECONDS = 600
@@ -64,16 +78,18 @@ class RedisVerificationThrottle:
         self._max_per_short_window = max_per_short_window
         self._max_per_hour = max_per_hour
         self._script = redis.register_script(_THROTTLE_LUA)
+        self._release_script = redis.register_script(_RELEASE_LUA)
+
+    @staticmethod
+    def _keys(number: PhoneNumber) -> list[str]:
+        return [f"{_KEY_PREFIX}10m:{number.value}", f"{_KEY_PREFIX}1h:{number.value}"]
 
     def try_consume(self, number: PhoneNumber) -> ThrottleDecision:
         try:
             reply = cast(
                 "list[object]",
                 self._script(
-                    keys=[
-                        f"{_KEY_PREFIX}10m:{number.value}",
-                        f"{_KEY_PREFIX}1h:{number.value}",
-                    ],
+                    keys=self._keys(number),
                     args=[
                         self._max_per_short_window,
                         self._max_per_hour,
@@ -94,3 +110,12 @@ class RedisVerificationThrottle:
         return ThrottleDecision(
             allowed=allowed, retry_after_seconds=0.0 if allowed else retry_after
         )
+
+    def release(self, number: PhoneNumber) -> None:
+        try:
+            self._release_script(keys=self._keys(number))
+        except RedisError:
+            # Best effort, as the port says. Raising here would replace the caller's real error
+            # — an unknown sender number, say — with a 503 about the refund, which is worse than
+            # a slot that expires on its own within the window.
+            _logger.warning("verification_slot_release_failed", to=number.value)
