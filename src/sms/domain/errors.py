@@ -74,6 +74,29 @@ class ConsentRevokedError(DomainError):
     code = "consent_revoked"
 
 
+class VerificationRateLimitedError(DomainError):
+    """The destination has had too many verification codes in the window.
+
+    Distinct from VerificationUnavailableError on purpose: this one means "wait", the other
+    means "retry". The caller maps refusals by code, so collapsing them would have it back off
+    for ten minutes over a Redis blip.
+    """
+
+    code = "verification_rate_limited"
+
+
+class VerificationUnavailableError(DomainError):
+    """The ceiling could not be counted, so the send is refused rather than allowed.
+
+    Failing closed is the deliberate half of this design: an in-memory fallback starts empty on
+    every outage and is per process, so it would hand out a fresh budget exactly when nothing is
+    watching, while reading like a limit. The cost is real and accepted — a Redis outage stops
+    phone signup — which is why the refusal is measured (D-032).
+    """
+
+    code = "verification_unavailable"
+
+
 class InvalidStateTransitionError(DomainError):
     """Raised when *our own code* drives an impossible transition (programmer error).
 
