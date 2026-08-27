@@ -101,6 +101,9 @@ def consent_event_to_row(event: ConsentEvent, created_at: datetime) -> ConsentEv
         actor=event.actor,
         occurred_at=event.occurred_at,
         created_at=created_at,
+        subject_ref=event.subject_ref,
+        subject_ip=event.subject_ip,
+        subject_user_agent=event.subject_user_agent,
     )
 
 
