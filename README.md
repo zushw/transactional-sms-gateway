@@ -45,6 +45,7 @@ With `SMS_PROVIDER=aws`, add the events consumer: `docker compose --profile aws 
 | `GET /v1/messages/{id}` | API key | full status, including provider SID and carrier error code |
 | `POST /v1/consents` | API key | records consent (append-only auditable trail) |
 | `DELETE /v1/consents/{phone}` | API key | revokes immediately and cancels pending messages |
+| `GET /v1/consents/{phone}` | API key | current status (`granted`/`revoked`/`none`) and, with `?include_trail=true`, the trail |
 | `POST /webhooks/twilio/status` | Twilio signature | delivery report — drives the state machine |
 | `POST /webhooks/twilio/inbound` | Twilio signature | STOP/HELP/START keywords (D-018) |
 | `GET /health` / `GET /ready` | — | probes (ready checks Postgres and Redis) |
@@ -126,7 +127,16 @@ curl -s -X POST http://localhost:8000/v1/messages \
 
 Repeating the POST with the same `Idempotency-Key` and the same payload returns `200` with the
 original result (no new send); a different payload returns `409`. Opt-out:
-`DELETE /v1/consents/{phone}` — revokes immediately and cancels pending messages.
+`DELETE /v1/consents/{phone}` — revokes immediately and cancels pending messages. To read the
+state instead of changing it:
+
+```bash
+curl -s "http://localhost:8000/v1/consents/%2B14155552671?include_trail=true"   -H "X-API-Key: dev-key"
+```
+
+A number with no trail answers `200` with `status: "none"` — never `404`. The trail is metadata
+only, and the lookup does **not** replace handling `422` on send: consent can be revoked in
+between.
 
 `POST /v1/consents` also takes three optional fields recording **who** consented, as opposed to
 which service reported it — `subject_ref` (an identifier in the caller's own namespace, opaque
@@ -165,6 +175,8 @@ are needed, because they cover different loggers:
 - a **stdlib `logging` filter** masks records structlog never sees — notably uvicorn's access log,
   which writes the request path. `DELETE /v1/consents/{phone}` carries the number in that path,
   percent-encoded, so this is the opt-out route and the one that matters most.
+  `GET /v1/consents/{phone}` carries it the same way and adds a query string after it, which is
+  its own test — a pattern anchored to the end of the value would stop matching there.
 
 A message body never appears in an INFO-level log. Bodies are deleted from the database after 30
 days (the retention job); metadata and status remain. Error payloads returned to callers are
