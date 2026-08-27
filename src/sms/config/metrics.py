@@ -117,6 +117,17 @@ METRIC_SPECS: Mapping[str, tuple[MetricSpec, ...]] = MappingProxyType(
         # Volume, deliberately NOT a heartbeat: this event only fires when something was actually
         # due, so an idle-but-healthy gateway emits it never. Alarm 5 uses SweepRuns.
         "held_messages_released": (MetricSpec("HeldMessagesReleased", value_field="count"),),
+        # Volume of one-time codes accepted. The only send path that crosses the consent gate
+        # without consent, so "how much of it is happening" is a compliance question, not just an
+        # operational one.
+        "verification_accepted": (MetricSpec("VerificationsAccepted"),),
+        # The destination ceiling firing. Expected in small numbers; a spike is either an attack
+        # on one handset or the caller's own retry logic misbehaving, and both want a human.
+        "verification_rate_limited": (MetricSpec("VerificationsRateLimited"),),
+        # The ceiling could not be counted, so the send was refused (D-032). This one is the
+        # reason failing closed is defensible: it converts an outage into a visible refusal
+        # instead of a quiet drop in signups. Anything above zero means phone signup is down.
+        "verification_unavailable": (MetricSpec("VerificationsUnavailable"),),
         # A messageStatus outside the 18 documented values. D-021 refuses to promote a status it
         # has not classified, so the vocabulary drifting is a code change waiting to be made.
         "aws_status_unmapped": (MetricSpec("AwsStatusUnmapped"),),

@@ -6,22 +6,28 @@ later, with the caller told it succeeded.
 """
 
 import uuid
+from dataclasses import replace
 from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
+from redis import Redis
 from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
 
+import sms.application.send_verification as send_verification_module
 from sms.adapters.outbound.persistence.models import MessageRow
+from sms.adapters.outbound.redis_.verification_throttle import RedisVerificationThrottle
 from sms.adapters.outbound.twilio.fake import FakeSmsProvider
 from sms.application.dispatch_message import DispatchOutcome
+from sms.config.metrics import METRIC_SPECS
 from sms.domain.model.consent import ConsentKind
 from sms.domain.model.ids import MessageId
 from sms.domain.model.message import MessagePurpose, MessageStatus
 from tests.integration.conftest import TEST_API_KEY, append_consent_event
 from tests.integration.test_consents_endpoint import grant, revoke
 from tests.integration.test_dispatch import _dispatcher
+from tests.unit.helpers import capture_module_events
 
 VERIFY_URL = "/v1/verifications"
 
@@ -227,3 +233,69 @@ class TestCeiling:
 
         # Another person's signup is unaffected.
         assert verify(client, "+14155556033").status_code == 202
+
+
+class TestObservability:
+    """Each event exists to become a metric, so each is driven through the real path.
+
+    Asserting the mapping table would prove the table; driving the route proves the event name
+    the table keys on still matches what the code emits, which is the half that rots on a
+    rename.
+    """
+
+    def test_an_accepted_code_emits_its_event(
+        self, client: TestClient, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        logs = capture_module_events(monkeypatch, send_verification_module)
+        assert verify(client, "+14155556040").status_code == 202
+
+        [line] = [entry for entry in logs if entry.get("event") == "verification_accepted"]
+        assert line["created"] is True
+        assert METRIC_SPECS["verification_accepted"][0].name == "VerificationsAccepted"
+
+    def test_a_refused_code_emits_its_event(
+        self, client: TestClient, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        phone = "+14155556041"
+        for _ in range(5):
+            assert verify(client, phone).status_code == 202
+
+        logs = capture_module_events(monkeypatch, send_verification_module)
+        assert verify(client, phone).status_code == 429
+
+        [line] = [entry for entry in logs if entry.get("event") == "verification_rate_limited"]
+        assert line["retry_after_seconds"] > 0
+        assert METRIC_SPECS["verification_rate_limited"][0].name == "VerificationsRateLimited"
+
+    def test_a_ceiling_that_cannot_be_counted_emits_its_event(
+        self,
+        client: TestClient,
+        session_factory: sessionmaker[Session],
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """Failing closed is only defensible while the closure is visible.
+
+        Without this event a Redis outage looks like a quiet drop in signups, which is exactly
+        the shape of failure nobody notices until someone asks why registrations fell.
+        """
+        components = client.app.state.components  # type: ignore[attr-defined]
+        unreachable = RedisVerificationThrottle(
+            Redis.from_url("redis://127.0.0.1:6390/0", socket_connect_timeout=1),
+            max_per_short_window=5,
+            max_per_hour=15,
+        )
+        # AppComponents is frozen on purpose, so the whole object is swapped rather than one
+        # field of it — a port nothing listens on standing in for the outage.
+        monkeypatch.setattr(
+            client.app.state,  # type: ignore[attr-defined]
+            "components",
+            replace(components, verification_throttle=unreachable),
+        )
+
+        logs = capture_module_events(monkeypatch, send_verification_module)
+        response = verify(client, "+14155556042")
+
+        assert response.status_code == 503
+        assert response.json()["code"] == "verification_unavailable"
+        assert [entry for entry in logs if entry.get("event") == "verification_unavailable"]
+        assert METRIC_SPECS["verification_unavailable"][0].name == "VerificationsUnavailable"

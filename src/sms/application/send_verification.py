@@ -21,7 +21,10 @@ from dataclasses import dataclass
 import structlog
 
 from sms.application.send_message import AcceptResult, SendMessage, SendMessageCommand
-from sms.domain.errors import VerificationRateLimitedError
+from sms.domain.errors import (
+    VerificationRateLimitedError,
+    VerificationUnavailableError,
+)
 from sms.domain.model.ids import IdempotencyKey
 from sms.domain.model.message import MessagePurpose
 from sms.domain.model.phone import PhoneNumber
@@ -80,7 +83,18 @@ class SendVerification:
         # a flaky connection lock a person out of signing up — and a replay is a read of a
         # decision already taken, not a new send (D-013).
         if not self._is_replay(command.idempotency_key):
-            decision = self._throttle.try_consume(number)
+            try:
+                decision = self._throttle.try_consume(number)
+            except VerificationUnavailableError:
+                # Refusing without saying so would make a Redis outage look like a quiet drop in
+                # signups. Failing closed is only defensible while the closure is visible, so
+                # this event exists to be alarmed on, not to be read after the fact.
+                _logger.error(
+                    "verification_unavailable",
+                    to=number.value,  # masked by the logging processor
+                    requester=command.requester,
+                )
+                raise
             if not decision.allowed:
                 _logger.warning(
                     "verification_rate_limited",
