@@ -83,7 +83,7 @@ Prefix `SMS_`. Copy `.env.example` to `.env` (never committed).
 |---|---|---|
 | `SMS_DATABASE_URL` | yes | `postgresql+psycopg://user:pass@host:5432/db` |
 | `SMS_REDIS_URL` | yes | `redis://host:6379/0` |
-| `SMS_API_KEYS` | yes | JSON `{"service": "key"}` — internal service auth (`X-API-Key`). One key per consuming service: the name is what `messages.requester` and `consent_events.actor` record. Keys carry **no scope** — see D-033 (API keys carry no scope, and that is an accepted risk while every caller is trusted) |
+| `SMS_API_KEYS` | yes | JSON `{"service": "key"}` — internal service auth (`X-API-Key`). One key per consuming service: the name is what `messages.requester` and `consent_events.actor` record. Keys carry **no scope** — see D-033 (API keys carry no scope, and that is an accepted risk while every caller is trusted). The boot refuses an empty value, a value shared by two services, and a name under the reserved `system:` prefix |
 | `SMS_FROM_NUMBERS` | yes | JSON list of sender numbers in E.164 |
 | `SMS_DEFAULT_FROM_NUMBER` | yes | sender used when the request does not pick one |
 | `SMS_PRICE_PER_SEGMENT_USD` | yes | per-segment price used for the estimated cost |
