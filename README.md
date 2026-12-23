@@ -1,8 +1,28 @@
 # SMS Gateway
 
-Internal HTTP API for transactional SMS (OTP, confirmations, alerts), consumed only by
-authenticated internal services. Delivery is asynchronous, through a provider chosen by
-configuration: AWS End User Messaging, Twilio, or a fake for development and tests.
+An HTTP API that sends transactional SMS (one-time codes, confirmations, alerts) on behalf of other
+backend services. Delivery is asynchronous, through a provider chosen by configuration: AWS End User
+Messaging, Twilio, or a fake one for development and tests.
+
+**Stack:** Python 3.12, FastAPI, Celery, PostgreSQL, Redis, SQLAlchemy, Alembic, boto3, Twilio,
+CloudFormation, Docker.
+
+## Why it exists
+
+Sending one SMS is a single provider call. Sending them responsibly is not: consent has to be
+recorded before the send and honoured after a STOP, messages have to wait out quiet hours, a retried
+request must not bill twice, and a crash in the middle of a send must not repeat it. This service
+keeps those rules in one place, so the applications that need SMS only call an endpoint.
+
+What is worth reading in the code:
+
+- **Idempotent sends** — unique key plus payload fingerprint; concurrent duplicates are settled by
+  the database constraint.
+- **No blind resend** — `sending` is committed before the provider call, and a message without a
+  provider id is left for reconciliation instead of being sent again.
+- **Swappable providers** — the domain depends on a port; import contracts keep SDKs in their adapters.
+- **One-time codes without prior consent**, safely: the gateway composes the body, and a revoked
+  number stays blocked.
 
 ## Architecture
 
@@ -200,6 +220,16 @@ Two things to know before changing logging:
   silently removes a metric — the tests that drive those code paths are what catch it.
 - `SMS_LOG_LEVEL` above INFO would drop the events the metrics derive from before the processor
   runs, disabling the alarms quietly. The settings refuse to boot on that combination.
+
+## Limits
+
+- API keys carry no scope: whoever holds one can call every route (D-033).
+- US numbers are served by default; Brazil is configurable and one-way (no inbound STOP).
+- The application runtime (containers, network, secrets) is not codified; `deploy/` covers the
+  messaging path, the alarms and the IAM policies.
+- There is no message search endpoint and no admin interface.
+- What has and has not been observed against real providers is listed in
+  [docs/roadmap.md](docs/roadmap.md) §3.
 
 ## Deploy
 
