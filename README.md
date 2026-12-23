@@ -251,3 +251,7 @@ This code implements the mechanics of consent, opt-out (STOP), quiet hours and h
 number registration (toll-free on AWS, or 10DLC brand + campaign in the TCR), require their own
 legal review and operational process — the responsibility of the team operating the system, not of
 this code.
+
+## License
+
+[MIT](LICENSE).
