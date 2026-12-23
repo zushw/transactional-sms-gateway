@@ -37,6 +37,15 @@ Delivery reports and inbound messages arrive by webhook (Twilio) or through a de
 consumer (AWS); either way they are translated into neutral types before reaching a use case.
 Wiring is manual, in a single composition root (`config/`).
 
+![How a message goes out and how its status comes back](docs/diagrams/overview.svg)
+
+Flow by flow: [accepting a send](docs/diagrams/README.md#accepting-a-send) ·
+[delivering it](docs/diagrams/README.md#delivering) ·
+[delivery reports](docs/diagrams/README.md#delivery-reports) ·
+[life of a message](docs/diagrams/README.md#life-of-a-message) ·
+[consent](docs/diagrams/README.md#consent) ·
+[one-time codes](docs/diagrams/README.md#one-time-codes).
+
 Detailed design in [docs/design.md](docs/design.md); the reasoning behind every choice, including
 the AWS provider and the country scope, in [docs/decisions.md](docs/decisions.md); what is built,
 what is validated against real provider traffic and what is planned, in

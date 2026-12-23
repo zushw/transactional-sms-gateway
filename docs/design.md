@@ -1,7 +1,8 @@
 # Design — transactional SMS gateway
 
 Living document: it describes the system as it stands today and is updated whenever a change
-alters it. The *why* behind each choice is in [decisions.md](decisions.md).
+alters it. The *why* behind each choice is in [decisions.md](decisions.md), and the main flows are drawn in
+[diagrams/](diagrams/README.md).
 
 ## Overview
 
